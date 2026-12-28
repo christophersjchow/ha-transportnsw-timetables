@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -94,6 +95,10 @@ async def test_setup_entry_creates_direct_journey_sensor(hass: HomeAssistant) ->
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
+    assert (
+        entry.runtime_data.coordinators["sydneytrains"].update_interval
+        == timedelta(minutes=1)
+    )
     entity = next(
         state
         for state in hass.states.async_all("sensor")
