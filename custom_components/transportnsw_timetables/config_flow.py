@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import zipfile
 from typing import Any
 
 import voluptuous as vol
-from aiohttp import ClientTimeout
 from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
@@ -15,6 +15,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import TfNSWApiError, TfNSWClient
 from .const import CONF_API_KEY, CONF_STOP_IDS, DOMAIN
 from .gtfs import Stop, available_stops
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _stop_selector(stops: list[Stop]) -> selector.SelectSelector:
@@ -50,10 +52,7 @@ class TransportNSWConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             self._api_key = user_input[CONF_API_KEY].strip()
-            session = async_get_clientsession(
-                self.hass, timeout=ClientTimeout(total=120)
-            )
-            client = TfNSWClient(session, self._api_key)
+            client = TfNSWClient(async_get_clientsession(self.hass), self._api_key)
             try:
                 bundle = await client.async_get_schedule()
                 self._stops = await self.hass.async_add_executor_job(
@@ -67,7 +66,7 @@ class TransportNSWConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             except (OSError, ValueError, zipfile.BadZipFile) as err:
                 errors["base"] = "invalid_feed"
-                self.hass.logger.debug("Could not read TfNSW schedule: %s", err)
+                _LOGGER.debug("Could not read TfNSW schedule: %s", err)
             else:
                 if not self._stops:
                     errors["base"] = "invalid_feed"

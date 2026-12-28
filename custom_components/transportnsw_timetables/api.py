@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiohttp import ClientError, ClientSession
+from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import SCHEDULE_URL, TRIP_UPDATES_URL
 
@@ -30,7 +30,11 @@ class TfNSWClient:
     async def _get(self, url: str) -> bytes:
         """Return a binary TfNSW response."""
         try:
-            async with self._session.get(url, headers=self._headers) as response:
+            async with self._session.get(
+                url,
+                headers=self._headers,
+                timeout=ClientTimeout(total=120),
+            ) as response:
                 if response.status in (401, 403):
                     raise TfNSWApiError(
                         "TfNSW rejected the API key", status=response.status

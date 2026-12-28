@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -32,9 +32,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: TransportNSWConfigEntry
 ) -> bool:
     """Set up the selected Sydney Trains stations."""
-    session: ClientSession = async_get_clientsession(
-        hass, timeout=ClientTimeout(total=120)
-    )
+    session: ClientSession = async_get_clientsession(hass)
     client = TfNSWClient(session, entry.data[CONF_API_KEY])
     stop_ids = set(entry.options.get(CONF_STOP_IDS, entry.data[CONF_STOP_IDS]))
     coordinator = TransportNSWCoordinator(hass, client, stop_ids)
