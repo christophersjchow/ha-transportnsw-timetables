@@ -51,7 +51,7 @@
       "invalid_feed": "The timetable feed was empty or invalid.",
       "no_stops_match": "No stops matched that search.",
       "same_stops": "Choose a different destination from the origin.",
-      "no_direct_trips": "This feed has no scheduled trips that stop at the origin and then the destination."
+      "no_direct_trips": "This feed has no scheduled service between the origin and destination for the selected transport mode."
     },
     "abort": {
       "already_configured": "This API key is already configured. Add a journey to the existing account instead."
@@ -114,7 +114,7 @@
         "invalid_feed": "The timetable feed was empty or invalid.",
         "no_stops_match": "No stops matched that search.",
         "same_stops": "Choose a different destination from the origin.",
-        "no_direct_trips": "This feed has no scheduled trips that stop at the origin and then the destination."
+        "no_direct_trips": "This feed has no scheduled service between the origin and destination for the selected transport mode."
       },
       "abort": {
         "already_configured": "This journey is already configured for this account."

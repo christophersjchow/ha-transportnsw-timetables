@@ -38,7 +38,7 @@ from custom_components.transportnsw_timetables.tfnsw_realtime import (
     TRIP_CANCELED,
 )
 from custom_components.transportnsw_timetables import tfnsw_realtime
-from tests.helpers import now_sydney, schedule_bundle
+from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
 
 
 def test_realtime_schema_isolated_from_other_integration_modules() -> None:
@@ -383,6 +383,78 @@ def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
         now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
     )
     assert actual["commute"] == []
+
+
+def test_direct_journey_follows_same_vehicle_block_segments() -> None:
+    """A rider may stay aboard when TfNSW splits a service into GTFS trips."""
+    schedule = GtfsSchedule.from_zip(block_schedule_bundle(), {"PAR", "TWN"})
+
+    assert schedule.has_direct_journey("PAR", "TWN") is True
+    actual = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "PAR", "TWN")}
+    )["commute"]
+    departure = next(
+        item for item in actual if item["scheduled"].startswith("2026-12-28")
+    )
+
+    assert departure["line"] == "T1"
+    assert departure["headsign"] == "Town Hall Station"
+    assert departure["scheduled"] == "2026-12-28T09:10:00+11:00"
+    assert departure["arrival_scheduled"] == "2026-12-28T09:45:00+11:00"
+
+
+def test_block_journey_uses_continuation_realtime_for_arrival() -> None:
+    """The destination segment's stop update adjusts its arrival estimate."""
+    schedule = GtfsSchedule.from_zip(block_schedule_bundle(), {"PAR", "TWN"})
+    actual = schedule.journeys(
+        now_sydney(),
+        {
+            ("TRIP_TO_CENTRAL", "20261228"): RealtimeTrip(
+                stops={
+                    "PAR1": RealtimeStopUpdate(departure_delay=60),
+                }
+            ),
+            ("TRIP_FROM_CENTRAL", "20261228"): RealtimeTrip(
+                stops={
+                    "TWN2": RealtimeStopUpdate(arrival_delay=120),
+                }
+            ),
+        },
+        {"commute": Journey("commute", "PAR", "TWN")},
+    )["commute"]
+    departure = next(
+        item for item in actual if item["scheduled"].startswith("2026-12-28")
+    )
+
+    assert departure["estimated"] == "2026-12-28T09:11:00+11:00"
+    assert departure["arrival_estimated"] == "2026-12-28T09:47:00+11:00"
+
+
+def test_block_journey_falls_back_to_origin_trip_delay_for_arrival() -> None:
+    """The first segment's delay carries across when the later trip has no delay."""
+    schedule = GtfsSchedule.from_zip(block_schedule_bundle(), {"PAR", "TWN"})
+    actual = schedule.journeys(
+        now_sydney(),
+        {
+            ("TRIP_TO_CENTRAL", "20261228"): RealtimeTrip(trip_delay=60),
+            ("TRIP_FROM_CENTRAL", "20261228"): RealtimeTrip(),
+        },
+        {"commute": Journey("commute", "PAR", "TWN")},
+    )["commute"]
+    departure = next(
+        item for item in actual if item["scheduled"].startswith("2026-12-28")
+    )
+
+    assert departure["arrival_estimated"] == "2026-12-28T09:46:00+11:00"
+
+
+def test_block_journey_requires_same_service_id() -> None:
+    """A reused block ID cannot connect trips from different service days."""
+    schedule = GtfsSchedule.from_zip(
+        block_schedule_bundle(continuation_service_id="SAT"), {"PAR", "TWN"}
+    )
+
+    assert schedule.has_direct_journey("PAR", "TWN") is False
 
 
 def test_journeys_overlay_delay_cancel_skip_and_occupancy() -> None:

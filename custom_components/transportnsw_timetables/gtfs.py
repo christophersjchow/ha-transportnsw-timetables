@@ -53,6 +53,7 @@ class Trip:
     route_id: str
     service_id: str
     headsign: str
+    block_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class StopTime:
     sequence: int
     platform: str
     arrival_time: str = ""
+    station_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -226,6 +228,8 @@ class GtfsSchedule:
     routes: dict[str, Route]
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]
+    trip_stop_times: dict[str, list[StopTime]]
+    trips_by_block: dict[tuple[str, str], list[Trip]]
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
@@ -259,62 +263,113 @@ class GtfsSchedule:
                         "One or more selected station IDs are not in the feed"
                     )
 
-                # A journey endpoint includes stop times at its child platforms.
-                platform_to_station = {
-                    stop_id: stop_id for stop_id in selected_stop_ids
+                # TfNSW train platforms are child stops of a selectable parent
+                # station. Keep the station ID on every parsed stop time so we
+                # can match transfer points between linked trip segments.
+                stop_to_station = {
+                    stop.stop_id: stop.parent_station or stop.stop_id
+                    for stop in all_stops
                 }
-                for stop in all_stops:
-                    if stop.parent_station in selected_stop_ids:
-                        platform_to_station[stop.stop_id] = stop.parent_station
 
-                stop_times: dict[str, list[StopTime]] = {
-                    stop_id: [] for stop_id in selected_stop_ids
-                }
-                trip_ids: set[str] = set()
+                endpoint_trip_ids: set[str] = set()
                 for row in _rows(archive, "stop_times.txt"):
-                    source_stop_id = row.get("stop_id", "")
-                    station_id = platform_to_station.get(source_stop_id)
-                    trip_id = row.get("trip_id", "")
-                    if station_id is None or not trip_id:
+                    source_stop_id = _cell(row, "stop_id")
+                    station_id = stop_to_station.get(source_stop_id)
+                    trip_id = _cell(row, "trip_id")
+                    if station_id not in selected_stop_ids or not trip_id:
                         continue
-                    source_stop = stop_lookup.get(source_stop_id)
-                    if source_stop is None:
+                    if source_stop_id not in stop_lookup:
                         continue
-                    trip_ids.add(trip_id)
-                    stop_times[station_id].append(
-                        StopTime(
-                            trip_id=trip_id,
-                            stop_id=source_stop_id,
-                            departure_time=(
-                                row.get("departure_time", "")
-                                or row.get("arrival_time", "")
-                            ),
-                            sequence=int(row.get("stop_sequence", "0") or 0),
-                            platform=source_stop.platform,
-                            arrival_time=(
-                                row.get("arrival_time", "")
-                                or row.get("departure_time", "")
-                            ),
-                        )
-                    )
+                    endpoint_trip_ids.add(trip_id)
 
+                endpoint_blocks: set[tuple[str, str]] = set()
+                endpoint_trips: dict[str, Trip] = {}
+                for row in _rows(archive, "trips.txt"):
+                    trip_id = _cell(row, "trip_id")
+                    if trip_id not in endpoint_trip_ids:
+                        continue
+                    trip = Trip(
+                        trip_id=trip_id,
+                        route_id=_cell(row, "route_id"),
+                        service_id=_cell(row, "service_id"),
+                        headsign=_cell(row, "trip_headsign"),
+                        block_id=_cell(row, "block_id"),
+                    )
+                    endpoint_trips[trip_id] = trip
+                    if trip.block_id:
+                        endpoint_blocks.add((trip.service_id, trip.block_id))
+
+                # Some Sydney Trains services are represented as sequential
+                # GTFS trips. A shared service_id + block_id marks the vehicle
+                # continuation that riders can remain aboard for.
                 trips: dict[str, Trip] = {}
                 route_ids: set[str] = set()
                 service_ids: set[str] = set()
                 for row in _rows(archive, "trips.txt"):
-                    trip_id = row.get("trip_id", "")
-                    if trip_id not in trip_ids:
+                    trip_id = _cell(row, "trip_id")
+                    service_id = _cell(row, "service_id")
+                    block_id = _cell(row, "block_id")
+                    if trip_id not in endpoint_trip_ids and (
+                        not block_id or (service_id, block_id) not in endpoint_blocks
+                    ):
                         continue
-                    route_id = row.get("route_id", "")
-                    service_id = row.get("service_id", "")
-                    trips[trip_id] = Trip(
+                    trip = endpoint_trips.get(trip_id) or Trip(
                         trip_id=trip_id,
-                        route_id=route_id,
+                        route_id=_cell(row, "route_id"),
                         service_id=service_id,
                         headsign=_cell(row, "trip_headsign"),
+                        block_id=block_id,
                     )
-                    route_ids.add(route_id)
-                    service_ids.add(service_id)
+                    trips[trip_id] = trip
+                    route_ids.add(trip.route_id)
+                    service_ids.add(trip.service_id)
+
+                relevant_trip_ids = set(trips)
+                stop_times: dict[str, list[StopTime]] = {
+                    stop_id: [] for stop_id in selected_stop_ids
+                }
+                trip_stop_times: dict[str, list[StopTime]] = {
+                    trip_id: [] for trip_id in relevant_trip_ids
+                }
+                for row in _rows(archive, "stop_times.txt"):
+                    trip_id = _cell(row, "trip_id")
+                    if trip_id not in relevant_trip_ids:
+                        continue
+                    source_stop_id = _cell(row, "stop_id")
+                    source_stop = stop_lookup.get(source_stop_id)
+                    station_id = stop_to_station.get(source_stop_id)
+                    if source_stop is None or station_id is None:
+                        continue
+                    stop_time = StopTime(
+                        trip_id=trip_id,
+                        stop_id=source_stop_id,
+                        departure_time=(
+                            _cell(row, "departure_time") or _cell(row, "arrival_time")
+                        ),
+                        sequence=int(_cell(row, "stop_sequence") or 0),
+                        platform=source_stop.platform,
+                        arrival_time=(
+                            _cell(row, "arrival_time") or _cell(row, "departure_time")
+                        ),
+                        station_id=station_id,
+                    )
+                    trip_stop_times[trip_id].append(stop_time)
+                    if station_id in selected_stop_ids:
+                        stop_times[station_id].append(stop_time)
+
+                for rows in trip_stop_times.values():
+                    rows.sort(key=lambda item: item.sequence)
+                for rows in stop_times.values():
+                    rows.sort(key=lambda item: item.sequence)
+
+                trips_by_block: dict[tuple[str, str], list[Trip]] = {}
+                for trip in trips.values():
+                    route_ids.add(trip.route_id)
+                    service_ids.add(trip.service_id)
+                    if trip.block_id:
+                        trips_by_block.setdefault(
+                            (trip.service_id, trip.block_id), []
+                        ).append(trip)
 
                 routes = {}
                 for row in _rows(archive, "routes.txt"):
@@ -375,28 +430,92 @@ class GtfsSchedule:
             routes=routes,
             trips=trips,
             stop_times=stop_times,
+            trip_stop_times=trip_stop_times,
+            trips_by_block=trips_by_block,
             calendar=calendar,
             calendar_dates=calendar_dates,
             timezone=feed_timezone,
         )
 
     def has_direct_journey(self, origin_stop_id: str, destination_stop_id: str) -> bool:
-        """Check whether any scheduled trip calls at origin before destination."""
-        destination_sequences: dict[str, list[int]] = {}
-        for stop_time in self.stop_times.get(destination_stop_id, []):
-            destination_sequences.setdefault(stop_time.trip_id, []).append(
-                stop_time.sequence
-            )
+        """Check for a direct trip or a same-vehicle GTFS block continuation."""
         for origin_time in self.stop_times.get(origin_stop_id, []):
             trip = self.trips.get(origin_time.trip_id)
             if trip is None or trip.route_id not in self.routes:
                 continue
-            if any(
-                sequence > origin_time.sequence
-                for sequence in destination_sequences.get(origin_time.trip_id, [])
-            ):
+            if self._destination_time(origin_time, destination_stop_id) is not None:
                 return True
         return False
+
+    def _destination_time(
+        self, origin_time: StopTime, destination_stop_id: str
+    ) -> tuple[Trip, StopTime] | None:
+        """Find the destination on this trip or sequential trips in its block."""
+        trip = self.trips.get(origin_time.trip_id)
+        sequence_after = origin_time.sequence
+        visited: set[str] = set()
+        destination_times = self.stop_times.get(destination_stop_id, [])
+
+        while trip is not None and trip.trip_id not in visited:
+            visited.add(trip.trip_id)
+            match = next(
+                (
+                    stop_time
+                    for stop_time in destination_times
+                    if stop_time.trip_id == trip.trip_id
+                    and stop_time.sequence > sequence_after
+                ),
+                None,
+            )
+            if match is not None:
+                return trip, match
+            if not trip.block_id:
+                return None
+
+            current_times = self.trip_stop_times.get(trip.trip_id, [])
+            if not current_times:
+                return None
+            terminal = current_times[-1]
+            terminal_station = terminal.station_id or terminal.stop_id
+            terminal_seconds = _gtfs_time_seconds(
+                terminal.arrival_time or terminal.departure_time
+            )
+            if terminal_seconds is None:
+                return None
+
+            next_trip: Trip | None = None
+            next_start_seconds: int | None = None
+            next_start_sequence = 0
+            for candidate in self.trips_by_block.get(
+                (trip.service_id, trip.block_id), []
+            ):
+                if candidate.trip_id in visited:
+                    continue
+                candidate_times = self.trip_stop_times.get(candidate.trip_id, [])
+                if not candidate_times:
+                    continue
+                first = candidate_times[0]
+                first_station = first.station_id or first.stop_id
+                first_seconds = _gtfs_time_seconds(
+                    first.departure_time or first.arrival_time
+                )
+                if (
+                    first_station != terminal_station
+                    or first_seconds is None
+                    or first_seconds < terminal_seconds
+                ):
+                    continue
+                if next_start_seconds is None or first_seconds < next_start_seconds:
+                    next_trip = candidate
+                    next_start_seconds = first_seconds
+                    next_start_sequence = first.sequence
+
+            if next_trip is None:
+                return None
+            trip = next_trip
+            sequence_after = next_start_sequence - 1
+
+        return None
 
     def journeys(
         self,
@@ -414,13 +533,6 @@ class GtfsSchedule:
             local_now.date(),
             local_now.date() + timedelta(days=1),
         )
-        destination_times: dict[tuple[str, str], list[StopTime]] = {}
-        for journey in journeys.values():
-            for stop_time in self.stop_times.get(journey.destination_stop_id, []):
-                destination_times.setdefault(
-                    (journey.journey_id, stop_time.trip_id), []
-                ).append(stop_time)
-
         for service_day in service_days:
             active_services = self._active_services(service_day)
             service_date = service_day.strftime("%Y%m%d")
@@ -433,18 +545,12 @@ class GtfsSchedule:
                     trip = self.trips.get(stop_time.trip_id)
                     if trip is None or trip.service_id not in active_services:
                         continue
-                    next_stop = next(
-                        (
-                            candidate
-                            for candidate in destination_times.get(
-                                (journey_id, stop_time.trip_id), []
-                            )
-                            if candidate.sequence > stop_time.sequence
-                        ),
-                        None,
+                    destination_match = self._destination_time(
+                        stop_time, journey.destination_stop_id
                     )
-                    if next_stop is None or not stop_time.departure_time:
+                    if destination_match is None or not stop_time.departure_time:
                         continue
+                    arrival_trip, next_stop = destination_match
                     scheduled = _service_time(
                         service_day, stop_time.departure_time, self.timezone
                     )
@@ -458,11 +564,18 @@ class GtfsSchedule:
                     status = realtime.get((trip.trip_id, service_date))
                     if status is None:
                         status = realtime.get((trip.trip_id, ""))
+                    arrival_status = realtime.get((arrival_trip.trip_id, service_date))
+                    if arrival_status is None:
+                        arrival_status = realtime.get((arrival_trip.trip_id, ""))
+                    if arrival_status is None:
+                        arrival_status = status
                     origin_update = (
                         status.stops.get(stop_time.stop_id) if status else None
                     )
                     destination_update = (
-                        status.stops.get(next_stop.stop_id) if status else None
+                        arrival_status.stops.get(next_stop.stop_id)
+                        if arrival_status
+                        else None
                     )
                     if (origin_update and origin_update.skipped) or (
                         destination_update and destination_update.skipped
@@ -483,7 +596,14 @@ class GtfsSchedule:
                             scheduled_arrival,
                             destination_update,
                             event="arrival",
-                            trip_delay=status.trip_delay if status else None,
+                            trip_delay=(
+                                arrival_status.trip_delay
+                                if arrival_status
+                                and arrival_status.trip_delay is not None
+                                else status.trip_delay
+                                if status
+                                else None
+                            ),
                             timezone=self.timezone,
                         )
                         if scheduled_arrival
@@ -522,7 +642,9 @@ class GtfsSchedule:
                     delay = int((estimated - scheduled).total_seconds())
                     if delay:
                         item["delay"] = delay
-                    if status and status.cancelled:
+                    if (status and status.cancelled) or (
+                        arrival_status and arrival_status.cancelled
+                    ):
                         item["cancelled"] = True
                     if route.color:
                         item["color"] = route.color
@@ -573,6 +695,17 @@ class GtfsSchedule:
             elif exception == 2:
                 active.discard(service_id)
         return active
+
+
+def _gtfs_time_seconds(value: str) -> int | None:
+    """Parse a GTFS service time into seconds after service-day midnight."""
+    try:
+        hours, minutes, seconds = (int(part) for part in value.split(":"))
+    except ValueError, TypeError:
+        return None
+    if hours < 0 or minutes not in range(60) or seconds not in range(60):
+        return None
+    return hours * 3600 + minutes * 60 + seconds
 
 
 def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:
