@@ -2,6 +2,10 @@
 
 This repository is a Home Assistant custom integration for Transport for NSW. Keep changes aligned with the stop-based Departures format.
 
+## Commit messages
+
+Use Conventional Commits for all commit messages (for example, `fix(gtfs): reject invalid times`).
+
 ## Code
 
 - Keep the API client, feed definitions, timetable parser, realtime parser, and Home Assistant wrappers as separate responsibilities.
