@@ -40,6 +40,14 @@ def schedule_bundle() -> bytes:
                 "location_type": "0",
             },
             {
+                "stop_id": "HBR",
+                "stop_name": "Hornsby Station",
+                "stop_code": "HBR",
+                "platform_code": "",
+                "parent_station": "",
+                "location_type": "1",
+            },
+            {
                 "stop_id": "PAR",
                 "stop_name": "Parramatta Station",
                 "stop_code": "PAR",
@@ -126,6 +134,16 @@ def schedule_bundle() -> bytes:
         ),
         1,
     ):
+        if route == "T9":
+            tables["stop_times.txt"].append(
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": "08:50:00",
+                    "departure_time": "08:50:00",
+                    "stop_id": "HBR",
+                    "stop_sequence": "0",
+                }
+            )
         tables["stop_times.txt"].extend(
             [
                 {

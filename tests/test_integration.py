@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,7 +24,7 @@ from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
 from custom_components.transportnsw_timetables.api import TfNSWApiError
-from custom_components.transportnsw_timetables.gtfs import Journey
+from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
 from tests.helpers import empty_realtime_feed, schedule_bundle, vehicle_positions_feed
 
@@ -226,6 +227,10 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
             return_value=empty_realtime_feed(),
         ),
+        patch(
+            "custom_components.transportnsw_timetables.config_flow.GtfsSchedule.from_zip",
+            wraps=GtfsSchedule.from_zip,
+        ) as parse_schedule,
     ):
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": "user"}
@@ -248,13 +253,80 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "EPP"}
         )
+        assert result["step_id"] == "journey_navigation"
+        assert "origin_search" in result["menu_options"]
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_search"}
+        )
         assert result["step_id"] == "destination_search"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input={"stop_query": "Parramatta"}
         )
+        assert result["step_id"] == "destination_matches_menu"
+        assert "origin_search" in result["menu_options"]
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "origin_search"}
+        )
+        assert result["step_id"] == "origin_search"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"stop_query": "Parramatta"}
+        )
+        assert result["step_id"] == "origin_select"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "PAR"}
+        )
+        assert result["step_id"] == "journey_navigation"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "origin_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"stop_query": "Epping"}
+        )
+        assert result["step_id"] == "origin_select"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "EPP"}
+        )
+        assert result["step_id"] == "journey_navigation"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"stop_query": "Parramatta"}
+        )
+        assert result["step_id"] == "destination_matches_menu"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_select"}
+        )
+        assert result["step_id"] == "destination_select"
+        assert parse_schedule.call_count == 0
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(result["flow_id"])
+        assert result["step_id"] == "journey_review"
+        assert parse_schedule.call_count == 1
+        assert parse_schedule.call_args.args[1] == {"EPP", "PAR"}
+        assert "origin_search" in result["menu_options"]
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"stop_query": "Parramatta"}
+        )
+        assert result["step_id"] == "destination_matches_menu"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_select"}
+        )
         assert result["step_id"] == "destination_select"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input={CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        assert result["step_id"] == "journey_review"
+        assert parse_schedule.call_count == 1
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={"next_step_id": "finish_journey"}
         )
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
@@ -279,11 +351,29 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "EPP"}
         )
+        assert result["step_id"] == "journey_navigation"
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_search"}
+        )
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], user_input={"stop_query": "Parramatta"}
         )
+        assert result["step_id"] == "destination_matches_menu"
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], user_input={"next_step_id": "destination_select"}
+        )
+        assert result["step_id"] == "destination_select"
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], user_input={CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.subentries.async_configure(
+                result["flow_id"]
+            )
+        assert result["step_id"] == "journey_review"
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"], user_input={"next_step_id": "finish_journey"}
         )
         assert result["type"] == "create_entry"
         await hass.async_block_till_done()
@@ -321,13 +411,94 @@ async def test_config_flow_rejects_a_destination_before_the_origin(
             result["flow_id"], {CONF_ORIGIN_STOP_ID: "PAR"}
         )
         result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"stop_query": "Epping"}
         )
+        assert result["step_id"] == "destination_matches_menu"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "destination_select"}
+        )
+        assert result["step_id"] == "destination_select"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_DESTINATION_STOP_ID: "EPP"}
         )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(result["flow_id"])
 
-    assert result["type"] == "form"
-    assert result["step_id"] == "destination_select"
-    assert result["errors"]["base"] == "no_direct_trips"
+    assert result["type"] == "menu"
+    assert result["step_id"] == "destination_search_empty"
+    assert "origin_search" in result["menu_options"]
+    assert "destination_search" in result["menu_options"]
+    assert "destination_select" not in result["menu_options"]
     assert hass.config_entries.async_entries(DOMAIN) == []
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "destination_search"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"stop_query": "Epping Sta"}
+    )
+    assert result["step_id"] == "destination_search_empty"
+    assert "destination_select" not in result["menu_options"]
+    assert result["description_placeholders"]["destination"] == (
+        "stops matching 'Epping Sta'"
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "journey_settings"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_FEED_ID: "sydneytrains", "journey_name": "Wrong direction"},
+    )
+    assert result["step_id"] == "journey_navigation"
+    assert "finish_journey" not in result["menu_options"]
+
+
+async def test_config_flow_handles_corrupt_schedule_in_route_check(
+    hass: HomeAssistant,
+) -> None:
+    """A broken GTFS archive returns a flow error instead of escaping the task."""
+    with (
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_schedule",
+            return_value=schedule_bundle(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.config_flow.GtfsSchedule.from_zip",
+            side_effect=zipfile.BadZipFile,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_API_KEY: "test-key", CONF_FEED_ID: "sydneytrains"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"stop_query": "Epping"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ORIGIN_STOP_ID: "EPP"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"stop_query": "Parramatta"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "destination_select"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(result["flow_id"])
+
+    assert result["type"] == "menu"
+    assert result["step_id"] == "destination_search_failed"
+    assert "destination_search" in result["menu_options"]

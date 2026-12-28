@@ -171,7 +171,7 @@ def test_available_stops_prefers_stations_and_sorts_names() -> None:
     """Platform child stops should not be exposed as station choices."""
     stops = available_stops(schedule_bundle())
 
-    assert [stop.stop_id for stop in stops] == ["EPP", "PAR"]
+    assert [stop.stop_id for stop in stops] == ["EPP", "HBR", "PAR"]
 
 
 def test_available_stops_invalid_zip() -> None:
@@ -220,7 +220,7 @@ def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
 
     assert schedule.stops["EPP"].name == "Epping Station"
     assert len(schedule.stop_times["EPP"]) == 5
-    assert [stop.stop_id for stop in schedule.stop_options] == ["EPP", "PAR"]
+    assert [stop.stop_id for stop in schedule.stop_options] == ["EPP", "HBR", "PAR"]
 
 
 def test_from_zip_rejects_empty_or_unknown_stop_selection() -> None:
@@ -578,13 +578,14 @@ def test_date_less_vehicle_occupancy_does_not_match_next_physical_day() -> None:
     assert "occupancy" not in bus_departures[1]
 
 
-def test_trip_origins_cover_all_supported_transport_modes() -> None:
-    """The first scheduled stop is exposed for each mode in a mixed feed fixture."""
+def test_departure_origin_is_the_selected_boarding_station() -> None:
+    """A route's first stop does not replace the journey's configured origin."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     actual = schedule.journeys(
         now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
     )["commute"]
 
+    assert schedule.trip_stop_times["TRIP_T9"][0].station_id == "HBR"
     assert {item["mode"] for item in actual if item["origin"] == "Epping Station"} == {
         "train",
         "metro",
@@ -592,6 +593,7 @@ def test_trip_origins_cover_all_supported_transport_modes() -> None:
         "ferry",
         "tram",
     }
+    assert all(item["origin"] == "Epping Station" for item in actual)
 
 
 def test_journeys_use_trip_delay_and_hide_expired_estimates() -> None:

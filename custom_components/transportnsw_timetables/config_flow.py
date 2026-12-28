@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
+import time
 import zipfile
 from typing import Any
 
@@ -67,17 +69,24 @@ def _stop_selector(stops: list[Stop]) -> selector.SelectSelector:
 
 
 class _JourneyFlowMixin:
-    """Share feed search and validation steps between setup and subentry flows."""
+    """Share feed search and navigation between setup and subentry flows."""
 
     hass: Any
     _api_key_value: str | None
     _feed_id: str | None
     _bundle: bytes | None
     _stops: list[Stop]
-    _matching_stops: list[Stop]
+    _matching_origin_stops: list[Stop]
+    _matching_destination_stops: list[Stop]
     _origin_stop_id: str | None
+    _destination_stop_id: str | None
+    _origin_query: str
+    _destination_query: str
     _journey_name: str
     _is_reconfigure: bool
+    _route_check_task: asyncio.Task[None] | None
+    _route_check_error: str | None
+    _route_check_cache: dict[tuple[str, str, str], bool]
 
     def _init_journey_flow(self) -> None:
         """Initialize shared state for adding or changing a journey."""
@@ -85,136 +94,530 @@ class _JourneyFlowMixin:
         self._feed_id = None
         self._bundle = None
         self._stops = []
-        self._matching_stops = []
+        self._matching_origin_stops = []
+        self._matching_destination_stops = []
         self._origin_stop_id = None
+        self._destination_stop_id = None
+        self._origin_query = ""
+        self._destination_query = ""
         self._journey_name = ""
         self._is_reconfigure = False
+        self._route_check_task = None
+        self._route_check_error = None
+        self._route_check_cache = {}
+
+    def _clear_destination_search(self, *, clear_query: bool = False) -> None:
+        """Drop route results when the selected origin or feed changes."""
+        task = self._route_check_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._route_check_task = None
+        self._route_check_error = None
+        self._matching_destination_stops = []
+        self._destination_stop_id = None
+        if clear_query:
+            self._destination_query = ""
 
     async def _async_prepare_feed(self, api_key: str, feed_id: str) -> str | None:
-        """Download a feed to validate credentials and search station names."""
-        self._api_key_value = api_key.strip()
-        self._feed_id = feed_id
-        if not self._api_key_value:
+        """Download a feed and prepare searchable stations."""
+        api_key = api_key.strip()
+        if not api_key:
             return "invalid_auth"
+
+        started = time.perf_counter()
         feed = FEEDS[feed_id]
         client = TfNSWClient(
             async_get_clientsession(self.hass),
-            self._api_key_value,
+            api_key,
             feed,
             base_url=os.environ.get(
                 "TFNSW_API_BASE_URL", "https://api.transport.nsw.gov.au"
             ),
         )
         try:
-            self._bundle = await client.async_get_schedule()
-            self._stops = await self.hass.async_add_executor_job(
-                available_stops, self._bundle
-            )
+            bundle = await client.async_get_schedule()
+            stops = await self.hass.async_add_executor_job(available_stops, bundle)
         except TfNSWApiError as err:
+            _LOGGER.debug(
+                "TfNSW feed %s connection check failed (HTTP %s)",
+                feed_id,
+                err.status,
+            )
             return "invalid_auth" if err.status in (401, 403) else "cannot_connect"
         except (OSError, ValueError, zipfile.BadZipFile) as err:
-            _LOGGER.debug("Could not read TfNSW schedule: %s", err)
+            _LOGGER.debug(
+                "Could not read the TfNSW schedule for feed %s: %s", feed_id, err
+            )
             return "invalid_feed"
-        return None if self._stops else "invalid_feed"
+
+        previous_feed_id = self._feed_id
+        self._api_key_value = api_key
+        self._feed_id = feed_id
+        self._bundle = bundle
+        self._stops = stops
+        if previous_feed_id is not None and previous_feed_id != feed_id:
+            self._origin_stop_id = None
+            self._origin_query = ""
+            self._matching_origin_stops = []
+            self._clear_destination_search(clear_query=True)
+            self._route_check_cache.clear()
+        _LOGGER.debug(
+            "Prepared TfNSW feed %s (%d bytes, %d stations) in %.2f seconds",
+            feed_id,
+            len(bundle),
+            len(stops),
+            time.perf_counter() - started,
+        )
+        return None if stops else "invalid_feed"
+
+    def _selected_stop_name(self, stop_id: str | None) -> str:
+        """Return a readable label for a selected station."""
+        return next(
+            (stop.name for stop in self._stops if stop.stop_id == stop_id),
+            "Not selected",
+        )
+
+    def _journey_placeholders(self) -> dict[str, str]:
+        """Describe the current route in navigation and review menus."""
+        feed = FEEDS.get(self._feed_id or "")
+        return {
+            "feed": feed.name if feed else "Not selected",
+            "origin": self._selected_stop_name(self._origin_stop_id),
+            "origin_query": self._origin_query or "Not selected",
+            "destination": (
+                self._selected_stop_name(self._destination_stop_id)
+                if self._destination_stop_id
+                else f"stops matching '{self._destination_query}'"
+                if self._destination_query
+                else "a matching stop"
+            ),
+            "destination_query": self._destination_query or "Not selected",
+            "journey_name": self._journey_name.strip() or "Automatic name",
+        }
+
+    def _destination_search_schema(self) -> vol.Schema:
+        """Build a search form that keeps the user's last query."""
+        return vol.Schema(
+            {vol.Required(CONF_STOP_QUERY, default=self._destination_query): str}
+        )
+
+    def _destination_candidates(self) -> list[Stop]:
+        """Return matches not already checked as having no direct service."""
+        if self._origin_stop_id is None:
+            return self._matching_destination_stops
+        feed_id = self._feed_id or ""
+        return [
+            stop
+            for stop in self._matching_destination_stops
+            if self._route_check_cache.get(
+                (feed_id, self._origin_stop_id, stop.stop_id)
+            )
+            is not False
+        ]
+
+    def _show_destination_menu(
+        self, step_id: str, *, include_destination_select: bool = False
+    ) -> Any:
+        """Show destination actions with paths back to earlier choices."""
+        menu_options = ["destination_search", "origin_search", "journey_settings"]
+        if include_destination_select and self._destination_candidates():
+            menu_options.insert(0, "destination_select")
+        return self.async_show_menu(
+            step_id=step_id,
+            menu_options=menu_options,
+            description_placeholders=self._journey_placeholders(),
+        )
 
     async def async_step_origin_search(
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
-        """Search the selected feed for the journey's origin station."""
+        """Search for the station where the rider boards."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            self._matching_stops = search_stops(
+            self._origin_query = user_input[CONF_STOP_QUERY].strip()
+            self._matching_origin_stops = search_stops(
                 self._stops,
-                user_input[CONF_STOP_QUERY].strip(),
+                self._origin_query,
                 MAX_STOP_SEARCH_RESULTS,
             )
-            if not self._matching_stops:
+            if not self._matching_origin_stops:
                 errors["base"] = "no_stops_match"
             else:
                 return await self.async_step_origin_select()
         return self.async_show_form(
             step_id="origin_search",
-            data_schema=vol.Schema({vol.Required(CONF_STOP_QUERY): str}),
+            data_schema=vol.Schema(
+                {vol.Required(CONF_STOP_QUERY, default=self._origin_query): str}
+            ),
             errors=errors,
+            description_placeholders={"feed": self._journey_placeholders()["feed"]},
+            last_step=False,
         )
 
     async def async_step_origin_select(
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
-        """Choose one of the matching origin stations."""
+        """Choose where the rider boards."""
         if user_input is not None:
             self._origin_stop_id = user_input[CONF_ORIGIN_STOP_ID]
-            return await self.async_step_destination_search()
+            self._clear_destination_search(clear_query=True)
+            return await self.async_step_journey_navigation()
+        origin_field = (
+            vol.Required(
+                CONF_ORIGIN_STOP_ID,
+                default=self._origin_stop_id,
+            )
+            if self._origin_stop_id
+            in {stop.stop_id for stop in self._matching_origin_stops}
+            else vol.Required(CONF_ORIGIN_STOP_ID)
+        )
         return self.async_show_form(
             step_id="origin_select",
             data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_ORIGIN_STOP_ID): _stop_selector(
-                        self._matching_stops
-                    )
-                }
+                {origin_field: _stop_selector(self._matching_origin_stops)}
             ),
+            description_placeholders=self._journey_placeholders(),
+            last_step=False,
+        )
+
+    async def async_step_journey_navigation(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Offer a clear way to continue or revisit earlier journey settings."""
+        return self.async_show_menu(
+            step_id="journey_navigation",
+            menu_options=[
+                "destination_search",
+                "origin_search",
+                "journey_settings",
+            ],
+            description_placeholders=self._journey_placeholders(),
         )
 
     async def async_step_destination_search(
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
-        """Search the selected feed for the journey's destination station."""
+        """Search for a destination in the selected mode feed."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            self._matching_stops = search_stops(
+            query = user_input[CONF_STOP_QUERY].strip()
+            if query == self._destination_query and self._matching_destination_stops:
+                if not self._destination_candidates():
+                    return self._show_destination_menu("destination_search_empty")
+                return self._show_destination_menu(
+                    "destination_matches_menu", include_destination_select=True
+                )
+            self._clear_destination_search()
+            self._destination_query = query
+            matches = search_stops(
                 self._stops,
-                user_input[CONF_STOP_QUERY].strip(),
+                query,
                 MAX_STOP_SEARCH_RESULTS,
             )
-            if not self._matching_stops:
+            self._matching_destination_stops = [
+                stop for stop in matches if stop.stop_id != self._origin_stop_id
+            ]
+            if not matches:
                 errors["base"] = "no_stops_match"
+            elif not self._matching_destination_stops:
+                errors["base"] = "same_stops"
+            elif self._bundle is None or self._origin_stop_id is None:
+                return self.async_abort(reason="cannot_connect")
+            elif not self._destination_candidates():
+                return self._show_destination_menu("destination_search_empty")
             else:
-                return await self.async_step_destination_select()
+                return self._show_destination_menu(
+                    "destination_matches_menu", include_destination_select=True
+                )
+
         return self.async_show_form(
             step_id="destination_search",
-            data_schema=vol.Schema({vol.Required(CONF_STOP_QUERY): str}),
+            data_schema=self._destination_search_schema(),
             errors=errors,
+            description_placeholders=self._journey_placeholders(),
+            last_step=False,
+        )
+
+    async def async_step_check_direct_services(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Check the selected station pair in a visible progress step."""
+        started_search = False
+        if self._route_check_task is None:
+            self._route_check_task = self.hass.async_create_task(
+                self._async_check_direct_service()
+            )
+            started_search = True
+
+        task = self._route_check_task
+        if not task.done():
+            return self.async_show_progress(
+                step_id="check_direct_services",
+                progress_action="checking_direct_services",
+                description_placeholders=self._journey_placeholders(),
+                progress_task=task,
+            )
+        if started_search:
+            return await self.async_step_destination_result()
+        return self.async_show_progress_done(next_step_id="destination_result")
+
+    async def async_step_destination_matches_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Choose a matching destination or return to an earlier choice."""
+        if not self._destination_candidates():
+            return self._show_destination_menu("destination_search_empty")
+        return self._show_destination_menu(
+            "destination_matches_menu", include_destination_select=True
+        )
+
+    async def async_step_destination_search_empty(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Offer corrections when no direct route matched the destination."""
+        return self._show_destination_menu("destination_search_empty")
+
+    async def async_step_destination_search_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Offer retry and navigation choices when route validation fails."""
+        return self._show_destination_menu("destination_search_failed")
+
+    async def async_step_destination_result(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Show a useful result after the background route check completes."""
+        task = self._route_check_task
+        if task is not None:
+            try:
+                task.result()
+            except Exception:  # noqa: BLE001 - keep errors inside the flow
+                self._route_check_error = "invalid_feed"
+                _LOGGER.exception(
+                    "Unexpected error checking TfNSW route for feed %s",
+                    self._feed_id,
+                )
+            self._route_check_task = None
+        if self._route_check_error:
+            error_step = (
+                "destination_search_empty"
+                if self._route_check_error == "no_direct_trips"
+                else "destination_search_failed"
+            )
+            return self._show_destination_menu(
+                error_step,
+                include_destination_select=(
+                    self._route_check_error == "no_direct_trips"
+                ),
+            )
+        if self._destination_stop_id is None:
+            return self._show_destination_menu("destination_search_empty")
+        route_cache_key = (
+            self._feed_id or "",
+            self._origin_stop_id or "",
+            self._destination_stop_id,
+        )
+        if self._route_check_cache.get(route_cache_key) is not True:
+            return self._show_destination_menu("destination_search_failed")
+        return await self.async_step_journey_review()
+
+    async def _async_check_direct_service(self) -> None:
+        """Check one selected station pair without blocking the config flow UI."""
+        if self._bundle is None or self._origin_stop_id is None:
+            self._route_check_error = "invalid_feed"
+            return
+
+        started = time.perf_counter()
+        destination_stop_id = self._destination_stop_id
+        if destination_stop_id is None:
+            self._route_check_error = "invalid_feed"
+            return
+        route_cache_key = (
+            self._feed_id or "",
+            self._origin_stop_id,
+            destination_stop_id,
+        )
+        if route_cache_key in self._route_check_cache:
+            self._route_check_error = (
+                None if self._route_check_cache[route_cache_key] else "no_direct_trips"
+            )
+            return
+        selected_stop_ids = {self._origin_stop_id, destination_stop_id}
+        try:
+            schedule = await self.hass.async_add_executor_job(
+                GtfsSchedule.from_zip, self._bundle, selected_stop_ids
+            )
+        except (OSError, ValueError, zipfile.BadZipFile) as err:
+            self._route_check_error = "invalid_feed"
+            _LOGGER.debug(
+                "Could not check TfNSW route for feed %s from %s to %s (%s)",
+                self._feed_id,
+                self._origin_stop_id,
+                destination_stop_id,
+                type(err).__name__,
+            )
+            return
+
+        has_direct_service = schedule.has_direct_journey(
+            self._origin_stop_id, destination_stop_id
+        )
+        self._route_check_cache[route_cache_key] = has_direct_service
+        self._route_check_error = None if has_direct_service else "no_direct_trips"
+        _LOGGER.debug(
+            "Checked TfNSW route for feed %s from %s to %s: %s in %.2f seconds",
+            self._feed_id,
+            self._origin_stop_id,
+            destination_stop_id,
+            "direct service found" if has_direct_service else "no direct service",
+            time.perf_counter() - started,
         )
 
     async def async_step_destination_select(
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
-        """Choose a destination and confirm a direct service exists."""
-        errors: dict[str, str] = {}
+        """Choose a destination, then check direct service for that stop only."""
+        candidates = self._destination_candidates()
+        if not candidates:
+            return self._show_destination_menu("destination_search_empty")
         if user_input is not None:
             destination_id = user_input[CONF_DESTINATION_STOP_ID]
-            if destination_id == self._origin_stop_id:
-                errors["base"] = "same_stops"
-            elif self._bundle is None or self._origin_stop_id is None:
-                return self.async_abort(reason="cannot_connect")
-            else:
-                try:
-                    schedule = await self.hass.async_add_executor_job(
-                        GtfsSchedule.from_zip,
-                        self._bundle,
-                        {self._origin_stop_id, destination_id},
-                    )
-                except ValueError as err:
-                    _LOGGER.debug("Could not validate TfNSW journey: %s", err)
-                    errors["base"] = "invalid_feed"
-                else:
-                    if not schedule.has_direct_journey(
-                        self._origin_stop_id, destination_id
-                    ):
-                        errors["base"] = "no_direct_trips"
-                    else:
-                        return await self._async_finish_journey(destination_id)
+            candidate_ids = {stop.stop_id for stop in candidates}
+            if destination_id not in candidate_ids:
+                return self.async_show_form(
+                    step_id="destination_select",
+                    data_schema=vol.Schema(
+                        {
+                            vol.Required(CONF_DESTINATION_STOP_ID): _stop_selector(
+                                candidates
+                            )
+                        }
+                    ),
+                    errors={"base": "invalid_destination"},
+                    last_step=False,
+                )
+            self._destination_stop_id = destination_id
+            route_cache_key = (
+                self._feed_id or "",
+                self._origin_stop_id or "",
+                destination_id,
+            )
+            if route_cache_key in self._route_check_cache:
+                self._route_check_error = (
+                    None
+                    if self._route_check_cache[route_cache_key]
+                    else "no_direct_trips"
+                )
+                return await self.async_step_destination_result()
+            self._route_check_error = None
+            self._route_check_task = None
+            return await self.async_step_check_direct_services()
+        destination_field = (
+            vol.Required(
+                CONF_DESTINATION_STOP_ID,
+                default=self._destination_stop_id,
+            )
+            if self._destination_stop_id in {stop.stop_id for stop in candidates}
+            else vol.Required(CONF_DESTINATION_STOP_ID)
+        )
         return self.async_show_form(
             step_id="destination_select",
+            data_schema=vol.Schema({destination_field: _stop_selector(candidates)}),
+            description_placeholders=self._journey_placeholders(),
+            last_step=False,
+        )
+
+    async def async_step_journey_review(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Review the selected route and offer edit paths before saving."""
+        if self._origin_stop_id is None or self._destination_stop_id is None:
+            return await self.async_step_journey_navigation()
+        route_cache_key = (
+            self._feed_id or "",
+            self._origin_stop_id,
+            self._destination_stop_id,
+        )
+        route_check = self._route_check_cache.get(route_cache_key)
+        if route_check is False:
+            return self._show_destination_menu(
+                "destination_search_empty", include_destination_select=True
+            )
+        if route_check is None:
+            self._route_check_error = None
+            self._route_check_task = None
+            return await self.async_step_check_direct_services()
+        return self.async_show_menu(
+            step_id="journey_review",
+            menu_options=[
+                "finish_journey",
+                "destination_search",
+                "origin_search",
+                "journey_settings",
+            ],
+            description_placeholders=self._journey_placeholders(),
+        )
+
+    async def async_step_finish_journey(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Save only after the user confirms the reviewed journey."""
+        if (
+            self._origin_stop_id is None
+            or self._destination_stop_id is None
+            or self._route_check_cache.get(
+                (
+                    self._feed_id or "",
+                    self._origin_stop_id,
+                    self._destination_stop_id,
+                )
+            )
+            is not True
+        ):
+            return self.async_abort(reason="incomplete_journey")
+        return await self._async_finish_journey(self._destination_stop_id)
+
+    async def async_step_journey_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Change the mode or display name without losing the selected route."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            selected_feed_id = user_input[CONF_FEED_ID]
+            selected_name = user_input.get(CONF_JOURNEY_NAME, "").strip()
+            if selected_feed_id == self._feed_id:
+                self._journey_name = selected_name
+                if self._destination_stop_id is not None:
+                    return await self.async_step_journey_review()
+                return await self.async_step_journey_navigation()
+
+            if self._api_key_value is None:
+                return self.async_abort(reason="cannot_connect")
+            error = await self._async_prepare_feed(
+                self._api_key_value, selected_feed_id
+            )
+            if error:
+                errors["base"] = error
+            else:
+                self._journey_name = selected_name
+                return await self.async_step_origin_search()
+
+        user_input = user_input or {}
+        return self.async_show_form(
+            step_id="journey_settings",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_DESTINATION_STOP_ID): _stop_selector(
-                        self._matching_stops
-                    )
+                    vol.Required(
+                        CONF_FEED_ID,
+                        default=user_input.get(CONF_FEED_ID, self._feed_id),
+                    ): _feed_selector(),
+                    vol.Optional(
+                        CONF_JOURNEY_NAME,
+                        default=user_input.get(CONF_JOURNEY_NAME, self._journey_name),
+                    ): str,
                 }
             ),
             errors=errors,
+            last_step=False,
         )
 
     def _journey_data(
@@ -288,6 +691,7 @@ class TransportNSWConfigFlow(
                 }
             ),
             errors=errors,
+            last_step=False,
         )
 
     async def async_step_reconfigure(
@@ -295,8 +699,12 @@ class TransportNSWConfigFlow(
     ) -> config_entries.ConfigFlowResult:
         """Update the shared TfNSW API key."""
         entry = self._get_reconfigure_entry()
-        feed_id = next(iter(entry.subentries.values()), None)
-        existing_feed = feed_id.data.get(CONF_FEED_ID) if feed_id else next(iter(FEEDS))
+        existing_subentry = next(iter(entry.subentries.values()), None)
+        existing_feed = (
+            existing_subentry.data.get(CONF_FEED_ID)
+            if existing_subentry
+            else next(iter(FEEDS))
+        )
         errors: dict[str, str] = {}
         if user_input is not None:
             api_key = user_input[CONF_API_KEY].strip()
@@ -375,6 +783,7 @@ class TransportNSWJourneySubentryFlow(
                 }
             ),
             errors=errors,
+            last_step=False,
         )
 
     async def async_step_reconfigure(

@@ -229,7 +229,6 @@ class GtfsSchedule:
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]
     trip_stop_times: dict[str, list[StopTime]]
-    trip_origins: dict[str, str]
     trips_by_block: dict[tuple[str, str], list[Trip]]
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
@@ -362,14 +361,6 @@ class GtfsSchedule:
                     rows.sort(key=lambda item: item.sequence)
                 for rows in stop_times.values():
                     rows.sort(key=lambda item: item.sequence)
-                trip_origins = {
-                    trip_id: stop_lookup[station_id].name
-                    for trip_id, rows in trip_stop_times.items()
-                    if rows
-                    and (station_id := rows[0].station_id or rows[0].stop_id)
-                    in stop_lookup
-                }
-
                 trips_by_block: dict[tuple[str, str], list[Trip]] = {}
                 for trip in trips.values():
                     route_ids.add(trip.route_id)
@@ -439,7 +430,6 @@ class GtfsSchedule:
             trips=trips,
             stop_times=stop_times,
             trip_stop_times=trip_stop_times,
-            trip_origins=trip_origins,
             trips_by_block=trips_by_block,
             calendar=calendar,
             calendar_dates=calendar_dates,
@@ -629,7 +619,7 @@ class GtfsSchedule:
                         ),
                         "line": route.short_name or route.long_name,
                         "mode": _route_mode(route.route_type),
-                        "origin": self.trip_origins.get(trip.trip_id, origin.name),
+                        "origin": origin.name,
                         "headsign": destination.name,
                         "scheduled": scheduled.isoformat(),
                         "estimated": estimated.isoformat(),

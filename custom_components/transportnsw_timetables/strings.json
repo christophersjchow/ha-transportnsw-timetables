@@ -3,45 +3,133 @@
     "step": {
       "user": {
         "title": "Connect to Transport NSW",
-        "description": "Enter your TfNSW Open Data API key, choose a transport feed, and create your first direct journey.",
+        "description": "Add your TfNSW API key, choose a transport mode, and name this journey. You can add more journeys after setup.",
         "data": {
           "api_key": "API key",
           "feed_id": "Transport mode and network",
           "journey_name": "Journey name (optional)"
+        },
+        "data_description": {
+          "api_key": "Your TfNSW Open Data API key. It is stored in this Home Assistant config entry.",
+          "feed_id": "Choose the network this journey uses. You can change it later.",
+          "journey_name": "Optional label shown for this journey in Home Assistant."
         }
       },
       "reconfigure": {
         "title": "Update Transport NSW API key",
-        "description": "Enter the API key you want this account and all journeys to use.",
+        "description": "Enter the API key you want this account and all its journeys to use.",
         "data": {
           "api_key": "API key",
           "feed_id": "Transport mode and network"
+        },
+        "data_description": {
+          "api_key": "Your TfNSW Open Data API key.",
+          "feed_id": "Choose a feed to check that the key can access TfNSW timetable data."
         }
       },
       "origin_search": {
-        "title": "Find the origin",
-        "description": "Search by station or stop name, code, or GTFS ID.",
+        "title": "Search for where you board",
+        "description": "Find the station or stop where you get on. It can be partway along a service that started elsewhere.",
         "data": {
-          "stop_query": "Search"
+          "stop_query": "Station or stop"
+        },
+        "data_description": {
+          "stop_query": "Search by station or stop name, stop code, or GTFS ID in {feed}."
         }
       },
       "origin_select": {
-        "title": "Choose the origin",
+        "title": "Choose where you board",
+        "description": "Matches for {origin_query} in {feed}. Choose the exact station or stop where you will board.",
         "data": {
-          "origin_stop_id": "Origin"
+          "origin_stop_id": "Boarding stop"
+        },
+        "data_description": {
+          "origin_stop_id": "This is the station or stop where you will board."
         }
       },
       "destination_search": {
-        "title": "Find the destination",
-        "description": "Search in the same transport feed for a destination served by the selected origin.",
+        "title": "Search for where you get off",
+        "description": "Search {feed} for where you want to get off from {origin}. You will choose a matching stop and then check for direct service.",
         "data": {
-          "stop_query": "Search"
+          "stop_query": "Destination station or stop"
+        },
+        "data_description": {
+          "stop_query": "Search by station or stop name, stop code, or GTFS ID."
         }
       },
       "destination_select": {
-        "title": "Choose the destination",
+        "title": "Choose where you get off",
+        "description": "Choose the exact stop where you will get off. Home Assistant will check direct service from {origin} before you review the journey.",
         "data": {
           "destination_stop_id": "Destination"
+        },
+        "data_description": {
+          "destination_stop_id": "Select the exact station or stop where you will get off."
+        }
+      },
+      "journey_navigation": {
+        "title": "Journey setup",
+        "description": "Mode: {feed}\nBoarding stop: {origin}\nChoose the next step or change an earlier choice.",
+        "menu_options": {
+          "destination_search": "Choose a destination",
+          "origin_search": "Change boarding stop",
+          "journey_settings": "Change transport mode or name"
+        },
+        "menu_option_descriptions": {
+          "destination_search": "Find where you want to get off.",
+          "origin_search": "Search for a different station or stop where you board.",
+          "journey_settings": "Change the network or the optional journey label."
+        }
+      },
+      "journey_review": {
+        "title": "Review your journey",
+        "description": "{journey_name}\nMode: {feed}\nBoard at: {origin}\nGet off at: {destination}\nAdd it now or choose a step to change.",
+        "menu_options": {
+          "finish_journey": "Add this journey",
+          "destination_search": "Change destination",
+          "origin_search": "Change boarding stop",
+          "journey_settings": "Change transport mode or name"
+        }
+      },
+      "journey_settings": {
+        "title": "Journey details",
+        "description": "Choose the transport network and the optional label shown in Home Assistant. Changing the network clears the selected stops.",
+        "data": {
+          "feed_id": "Transport mode and network",
+          "journey_name": "Journey name (optional)"
+        },
+        "data_description": {
+          "feed_id": "The network to search. Changing it means you will choose the boarding and destination stops again.",
+          "journey_name": "A label for this journey. Leave blank to use “origin to destination”."
+        }
+      },
+      "destination_matches_menu": {
+        "title": "Destination matches",
+        "description": "We found stops matching {destination_query} from {origin} on {feed}. Choose one to check for direct service, or change an earlier choice.",
+        "menu_options": {
+          "destination_select": "Choose a destination",
+          "destination_search": "Change destination search",
+          "origin_search": "Change boarding stop",
+          "journey_settings": "Change transport mode or name"
+        }
+      },
+      "destination_search_empty": {
+        "title": "No direct service found",
+        "description": "No direct service was found from {origin} for {destination} on {feed}. Search for another destination or change an earlier choice.",
+        "menu_options": {
+          "destination_select": "Try another matching stop",
+          "destination_search": "Search a different destination",
+          "origin_search": "Change boarding stop",
+          "journey_settings": "Change transport mode or name"
+        }
+      },
+      "destination_search_failed": {
+        "title": "Could not check this journey",
+        "description": "Home Assistant could not check direct service from {origin} for {destination} on {feed}. Retry or change an earlier choice.",
+        "menu_options": {
+          "destination_search": "Retry destination search",
+          "origin_search": "Change boarding stop",
+          "journey_settings": "Change transport mode or name"
         }
       }
     },
@@ -51,10 +139,13 @@
       "invalid_feed": "The timetable feed was empty or invalid.",
       "no_stops_match": "No stops matched that search.",
       "same_stops": "Choose a different destination from the origin.",
-      "no_direct_trips": "This feed has no scheduled service between the origin and destination for the selected transport mode."
+      "invalid_destination": "Choose a destination from the search results."
     },
     "abort": {
       "already_configured": "This API key is already configured. Add a journey to the existing account instead."
+    },
+    "progress": {
+      "checking_direct_services": "Checking {feed} for direct service from {origin} to {destination}."
     }
   },
   "config_subentries": {
@@ -67,44 +158,131 @@
       "step": {
         "user": {
           "title": "Add a journey",
-          "description": "Choose a transport feed and name the journey. You can add more journeys to this API key later.",
+          "description": "Choose a transport network and optional dashboard label. You can add more journeys to this API key later.",
           "data": {
             "feed_id": "Transport mode and network",
             "journey_name": "Journey name (optional)"
+          },
+          "data_description": {
+            "feed_id": "Choose the network this journey uses.",
+            "journey_name": "A label for this journey. Leave blank to use “origin to destination”."
           }
         },
         "reconfigure": {
           "title": "Change journey",
-          "description": "Choose the mode and display name, then select the origin and destination again.",
+          "description": "Choose the transport network and optional dashboard label, then review the stops again.",
           "data": {
             "feed_id": "Transport mode and network",
             "journey_name": "Journey name (optional)"
+          },
+          "data_description": {
+            "feed_id": "Choose the network this journey uses.",
+            "journey_name": "A label for this journey. Leave blank to use “origin to destination”."
           }
         },
         "origin_search": {
-          "title": "Find the origin",
-          "description": "Search by station or stop name, code, or GTFS ID.",
+          "title": "Search for where you board",
+          "description": "Find the station or stop where you get on. It can be partway along a service that started elsewhere.",
           "data": {
-            "stop_query": "Search"
+            "stop_query": "Station or stop"
+          },
+          "data_description": {
+            "stop_query": "Search by station or stop name, stop code, or GTFS ID in {feed}."
           }
         },
         "origin_select": {
-          "title": "Choose the origin",
+          "title": "Choose where you board",
+          "description": "Matches for {origin_query} in {feed}. Choose the exact station or stop where you will board.",
           "data": {
-            "origin_stop_id": "Origin"
+            "origin_stop_id": "Boarding stop"
+          },
+          "data_description": {
+            "origin_stop_id": "This is the station or stop where you will board."
           }
         },
         "destination_search": {
-          "title": "Find the destination",
-          "description": "Search in the same transport feed for a destination served by the selected origin.",
+          "title": "Search for where you get off",
+          "description": "Search {feed} for where you want to get off from {origin}. You will choose a matching stop and then check for direct service.",
           "data": {
-            "stop_query": "Search"
+            "stop_query": "Destination station or stop"
+          },
+          "data_description": {
+            "stop_query": "Search by station or stop name, stop code, or GTFS ID."
           }
         },
         "destination_select": {
-          "title": "Choose the destination",
+          "title": "Choose where you get off",
+          "description": "Choose the exact stop where you will get off. Home Assistant will check direct service from {origin} before you review the journey.",
           "data": {
             "destination_stop_id": "Destination"
+          },
+          "data_description": {
+            "destination_stop_id": "Select the exact station or stop where you will get off."
+          }
+        },
+        "journey_navigation": {
+          "title": "Journey setup",
+          "description": "Mode: {feed}\nBoarding stop: {origin}\nChoose the next step or change an earlier choice.",
+          "menu_options": {
+            "destination_search": "Choose a destination",
+            "origin_search": "Change boarding stop",
+            "journey_settings": "Change transport mode or name"
+          },
+          "menu_option_descriptions": {
+            "destination_search": "Find where you want to get off.",
+            "origin_search": "Search for a different station or stop where you board.",
+            "journey_settings": "Change the network or the optional journey label."
+          }
+        },
+        "journey_review": {
+          "title": "Review your journey",
+          "description": "{journey_name}\nMode: {feed}\nBoard at: {origin}\nGet off at: {destination}\nAdd it now or choose a step to change.",
+          "menu_options": {
+            "finish_journey": "Add this journey",
+            "destination_search": "Change destination",
+            "origin_search": "Change boarding stop",
+            "journey_settings": "Change transport mode or name"
+          }
+        },
+        "journey_settings": {
+          "title": "Journey details",
+          "description": "Choose the transport network and the optional label shown in Home Assistant. Changing the network clears the selected stops.",
+          "data": {
+            "feed_id": "Transport mode and network",
+            "journey_name": "Journey name (optional)"
+          },
+          "data_description": {
+            "feed_id": "The network to search. Changing it means you will choose the boarding and destination stops again.",
+            "journey_name": "A label for this journey. Leave blank to use “origin to destination”."
+          }
+        },
+        "destination_matches_menu": {
+          "title": "Destination matches",
+          "description": "We found stops matching {destination_query} from {origin} on {feed}. Choose one to check for direct service, or change an earlier choice.",
+          "menu_options": {
+            "destination_select": "Choose a destination",
+            "destination_search": "Change destination search",
+            "origin_search": "Change boarding stop",
+            "journey_settings": "Change transport mode or name"
+          }
+        },
+        "destination_search_empty": {
+          "title": "No direct service found",
+          "description": "No direct service was found from {origin} for {destination} on {feed}. Search for another destination or change an earlier choice.",
+          "menu_options": {
+            "destination_select": "Try another matching stop",
+            "destination_search": "Search a different destination",
+            "origin_search": "Change boarding stop",
+            "journey_settings": "Change transport mode or name"
+          }
+        },
+        "destination_search_failed": {
+          "title": "Could not check this journey",
+          "description": "Home Assistant could not check direct service from {origin} for {destination} on {feed}. Retry or change an earlier choice.",
+          "menu_options": {
+            "destination_search": "Retry destination search",
+            "origin_search": "Change boarding stop",
+            "journey_settings": "Change transport mode or name"
           }
         }
       },
@@ -114,10 +292,13 @@
         "invalid_feed": "The timetable feed was empty or invalid.",
         "no_stops_match": "No stops matched that search.",
         "same_stops": "Choose a different destination from the origin.",
-        "no_direct_trips": "This feed has no scheduled service between the origin and destination for the selected transport mode."
+        "invalid_destination": "Choose a destination from the search results."
       },
       "abort": {
         "already_configured": "This journey is already configured for this account."
+      },
+      "progress": {
+        "checking_direct_services": "Checking {feed} for direct service from {origin} to {destination}."
       }
     }
   }
