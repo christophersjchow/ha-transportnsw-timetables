@@ -101,7 +101,11 @@ def _feed_icon(feed_id: str) -> str:
         return "mdi:bus"
     if feed_id == "sydneyferries":
         return "mdi:ferry"
-    if feed_id == "parramatta_lightrail":
+    if feed_id in {
+        "sydney_lightrail_innerwest",
+        "sydney_lightrail_cbdandsoutheast",
+        "parramatta_lightrail",
+    }:
         return "mdi:tram"
     if feed_id == "metro":
         return "mdi:subway"

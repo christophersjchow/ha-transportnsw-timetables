@@ -53,6 +53,18 @@ FEEDS: dict[str, FeedDefinition] = {
         "/v1/gtfs/schedule/ferries/sydneyferries",
         "/v1/gtfs/realtime/ferries/sydneyferries",
     ),
+    "sydney_lightrail_innerwest": FeedDefinition(
+        "sydney_lightrail_innerwest",
+        "Sydney Light Rail — Inner West",
+        "/v1/gtfs/schedule/lightrail/innerwest",
+        "/v2/gtfs/realtime/lightrail/innerwest",
+    ),
+    "sydney_lightrail_cbdandsoutheast": FeedDefinition(
+        "sydney_lightrail_cbdandsoutheast",
+        "Sydney Light Rail — CBD & South East",
+        "/v1/gtfs/schedule/lightrail/cbdandsoutheast",
+        "/v1/gtfs/realtime/lightrail/cbdandsoutheast",
+    ),
     "parramatta_lightrail": FeedDefinition(
         "parramatta_lightrail",
         "Parramatta Light Rail",

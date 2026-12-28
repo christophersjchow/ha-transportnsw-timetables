@@ -19,7 +19,21 @@ from custom_components.transportnsw_timetables.const import (
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
+from custom_components.transportnsw_timetables.sensor import _feed_icon
 from tests.helpers import empty_realtime_feed, schedule_bundle
+
+
+@pytest.mark.parametrize(
+    "feed_id",
+    [
+        "sydney_lightrail_innerwest",
+        "sydney_lightrail_cbdandsoutheast",
+        "parramatta_lightrail",
+    ],
+)
+def test_light_rail_feeds_use_tram_icon(feed_id: str) -> None:
+    """All light rail feeds use the same Home Assistant tram icon."""
+    assert _feed_icon(feed_id) == "mdi:tram"
 
 
 async def test_setup_entry_creates_departures_sensor(hass: HomeAssistant) -> None:

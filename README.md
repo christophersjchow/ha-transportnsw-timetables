@@ -3,6 +3,7 @@
 [![Python checks](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/quality.yaml/badge.svg?branch=main)](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/quality.yaml)
 [![Hassfest](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/validate.yaml/badge.svg?branch=main)](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/validate.yaml)
 [![HACS](https://img.shields.io/badge/HACS-Custom%20integration-41BDF5.svg)](https://www.hacs.xyz/)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/christophersjchow)
 
 A Home Assistant custom integration for Transport for NSW departure boards. It reads a mode-specific GTFS timetable, matches it with that feed's GTFS Realtime trip updates, and exposes one [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md) sensor per stop.
 
@@ -14,9 +15,11 @@ It is built around stops and their service lines. Each sensor lists the upcoming
 - Sydney Metro
 - Buses
 - Sydney Ferries
+- Sydney Light Rail — Inner West
+- Sydney Light Rail — CBD & South East
 - Parramatta Light Rail
 
-The feed selector uses matching timetable and realtime endpoints for each mode. The timetable is parsed once per feed entry and persisted with Home Assistant's storage helper. It refreshes every 24 hours; realtime trip updates refresh every 30 seconds. The latest cached timetable is used if a scheduled refresh fails.
+Sydney Light Rail is split into its Inner West (L1) and CBD & South East (L2/L3/LX) feeds. Add a separate integration entry for each network you want to monitor. Each selector choice uses its matching timetable and realtime endpoints; the timetable is parsed once per feed entry and persisted with Home Assistant's storage helper. It refreshes every 24 hours; realtime trip updates refresh every 30 seconds. The latest cached timetable is used if a scheduled refresh fails.
 
 TfNSW publishes realtime data about every 15 seconds and static schedules daily. A 30-second poll keeps requests modest while giving boards fresh estimates. Each configured mode entry makes one realtime request per interval, regardless of how many stops are selected in it. For the feed endpoints and update guidance, see [TfNSW API documentation](https://opendata.transport.nsw.gov.au/developers/documentation) and its [FAQ](https://opendata.transport.nsw.gov.au/faqs).
 
@@ -68,3 +71,11 @@ Releases are created only when a maintainer manually runs **Actions → Release*
 ## Attribution
 
 Data is provided by Transport for NSW under its Open Data terms. This project is independent and is not endorsed by Transport for NSW. The integration includes the required source attribution on its sensors.
+
+## Support the project
+
+If this integration is useful to you, you can [sponsor its maintainer on GitHub](https://github.com/sponsors/christophersjchow).
+
+## Contributing
+
+Bug reports, documentation improvements, and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, checks, and pull request guidance.

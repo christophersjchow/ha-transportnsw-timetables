@@ -64,6 +64,43 @@ async def test_client_requests_matching_feed_endpoints() -> None:
     assert session.request[0] == "http://mock/v2/gtfs/realtime/sydneytrains"
 
 
+@pytest.mark.parametrize(
+    ("feed_id", "schedule_path", "realtime_path"),
+    [
+        (
+            "sydney_lightrail_innerwest",
+            "/v1/gtfs/schedule/lightrail/innerwest",
+            "/v2/gtfs/realtime/lightrail/innerwest",
+        ),
+        (
+            "sydney_lightrail_cbdandsoutheast",
+            "/v1/gtfs/schedule/lightrail/cbdandsoutheast",
+            "/v1/gtfs/realtime/lightrail/cbdandsoutheast",
+        ),
+        (
+            "parramatta_lightrail",
+            "/v1/gtfs/schedule/lightrail/parramatta",
+            "/v1/gtfs/realtime/lightrail/parramatta",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_light_rail_feed_endpoint_pairs(
+    feed_id: str, schedule_path: str, realtime_path: str
+) -> None:
+    """Each light rail selector uses its matching official schedule/RT pair."""
+    session = _Session(_Response(200))
+    client = TfNSWClient(session, "secret", FEEDS[feed_id], base_url="http://mock/")
+
+    await client.async_get_schedule()
+    assert session.request is not None
+    assert session.request[0] == f"http://mock{schedule_path}"
+
+    await client.async_get_trip_updates()
+    assert session.request is not None
+    assert session.request[0] == f"http://mock{realtime_path}"
+
+
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.asyncio
 async def test_client_reports_auth_error(status: int) -> None:
