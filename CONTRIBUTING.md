@@ -24,7 +24,7 @@ Run the checks before opening a pull request:
 ruff check .
 ruff format --check .
 coverage run -m pytest
-coverage report
+coverage report --fail-under=95
 docker compose -f test-harness/compose.yaml config --quiet
 ```
 
