@@ -909,7 +909,9 @@ def parse_vehicle_positions(payload: bytes) -> dict[tuple[str, str], str]:
     try:
         message.ParseFromString(payload)
     except DecodeError as err:
-        raise ValueError("The vehicle-position feed is not valid GTFS Realtime") from err
+        raise ValueError(
+            "The vehicle-position feed is not valid GTFS Realtime"
+        ) from err
 
     result: dict[tuple[str, str], str] = {}
     for entity in message.entity:

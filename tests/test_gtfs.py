@@ -585,9 +585,13 @@ def test_trip_origins_cover_all_supported_transport_modes() -> None:
         now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
     )["commute"]
 
-    assert {
-        item["mode"] for item in actual if item["origin"] == "Epping Station"
-    } == {"train", "metro", "bus", "ferry", "tram"}
+    assert {item["mode"] for item in actual if item["origin"] == "Epping Station"} == {
+        "train",
+        "metro",
+        "bus",
+        "ferry",
+        "tram",
+    }
 
 
 def test_journeys_use_trip_delay_and_hide_expired_estimates() -> None:
