@@ -4,7 +4,7 @@ This repository is a Home Assistant custom integration for Transport for NSW. Ke
 
 ## Commit messages
 
-Use Conventional Commits for all commit messages (for example, `fix(gtfs): reject invalid times`).
+Use Conventional Commits for all new commit messages (for example, `fix(gtfs): reject invalid times`).
 
 ## Code
 
