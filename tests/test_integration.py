@@ -27,7 +27,12 @@ from custom_components.transportnsw_timetables.coordinator import (
 from custom_components.transportnsw_timetables.api import TfNSWApiError
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
-from tests.helpers import empty_realtime_feed, schedule_bundle, vehicle_positions_feed
+from tests.helpers import (
+    empty_realtime_feed,
+    now_sydney,
+    schedule_bundle,
+    vehicle_positions_feed,
+)
 
 
 @pytest.mark.parametrize(
@@ -66,8 +71,11 @@ def _journey_subentry(
     }
 
 
-async def test_setup_entry_creates_direct_journey_sensor(hass: HomeAssistant) -> None:
+async def test_setup_entry_creates_direct_journey_sensor(
+    hass: HomeAssistant, freezer
+) -> None:
     """A journey subentry is exposed in the Departures source format."""
+    freezer.move_to(now_sydney())
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test-account",
