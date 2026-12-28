@@ -1,0 +1,74 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Transport NSW",
+        "description": "Choose a realtime feed and enter your TfNSW Open Data API key.",
+        "data": {
+          "feed_id": "Transport mode",
+          "api_key": "API key"
+        }
+      },
+      "stop_search": {
+        "title": "Find stops",
+        "description": "Search by station or stop name, code, or GTFS ID. Search again to add stops from another area.",
+        "data": {
+          "stop_query": "Search"
+        }
+      },
+      "stops": {
+        "title": "Choose stops",
+        "description": "Select one or more matching stops. Enable Add more stops to search again before finishing.",
+        "data": {
+          "stop_ids": "Stops",
+          "add_more": "Add more stops"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "TfNSW rejected this API key.",
+      "cannot_connect": "Could not connect to the selected TfNSW feed.",
+      "invalid_feed": "The timetable feed was empty or invalid.",
+      "no_stops_match": "No stops matched that search.",
+      "no_stops": "Choose at least one stop."
+    },
+    "abort": {
+      "already_configured": "This feed is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Change stops",
+        "description": "Search stops to add. Select Replace selection to remove the current stops first.",
+        "data": {
+          "stop_query": "Search",
+          "replace_selection": "Replace current selection"
+        }
+      },
+      "stop_search": {
+        "title": "Find more stops",
+        "description": "Search by station or stop name, code, or GTFS ID.",
+        "data": {
+          "stop_query": "Search"
+        }
+      },
+      "stops": {
+        "title": "Update stops",
+        "description": "Add the matching stops, remove selected existing stops, or search again.",
+        "data": {
+          "stop_ids": "Add stops",
+          "remove_stop_ids": "Remove stops",
+          "add_more": "Add more stops"
+        }
+      }
+    },
+    "error": {
+      "no_stops_match": "No stops matched that search.",
+      "no_stops": "Keep at least one stop selected."
+    },
+    "abort": {
+      "cannot_connect": "The current timetable is not available."
+    }
+  }
+}

@@ -1,0 +1,12 @@
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
+    container_name: ha-transportnsw-test
+    restart: unless-stopped
+    environment:
+      TZ: Australia/Sydney
+    ports:
+      - "127.0.0.1:8124:8123"
+    volumes:
+      - ./config:/config
+      - ../custom_components/transportnsw_timetables:/config/custom_components/transportnsw_timetables:ro
