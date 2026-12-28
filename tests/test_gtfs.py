@@ -29,6 +29,7 @@ from custom_components.transportnsw_timetables.gtfs import (
     _stop,
     available_stops,
     parse_trip_updates,
+    parse_vehicle_positions,
     search_stops,
 )
 from custom_components.transportnsw_timetables.tfnsw_realtime import (
@@ -364,6 +365,7 @@ def test_journeys_map_modes_and_order_by_estimated_departure() -> None:
         "tram",
     ]
     assert actual[0]["headsign"] == "Parramatta Station"
+    assert actual[0]["origin"] == "Epping Station"
     assert actual[0]["platform"] == "1"
     assert actual[0]["color"] == "#F6891F"
     assert actual[0]["arrival_scheduled"] == "2026-12-28T10:00:00+11:00"
@@ -399,6 +401,7 @@ def test_direct_journey_follows_same_vehicle_block_segments() -> None:
 
     assert departure["line"] == "T1"
     assert departure["headsign"] == "Town Hall Station"
+    assert departure["origin"] == "Parramatta Station"
     assert departure["scheduled"] == "2026-12-28T09:10:00+11:00"
     assert departure["arrival_scheduled"] == "2026-12-28T09:45:00+11:00"
 
@@ -513,13 +516,78 @@ def test_occupancy_only_update_does_not_mark_scheduled_time_live() -> None:
     }
 
     actual = schedule.journeys(
-        now_sydney(), realtime, {"commute": Journey("commute", "EPP", "PAR")}
+        now_sydney(),
+        realtime,
+        {"commute": Journey("commute", "EPP", "PAR")},
+        {("TRIP_T9", "20261228"): "very_high"},
     )["commute"]
     train = next(item for item in actual if item["line"] == "T9")
 
     assert train["realtime"] is False
     assert train["occupancy"] == "low"
     assert train["estimated"] == train["scheduled"]
+
+
+def test_vehicle_position_occupancy_fills_missing_predictive_occupancy() -> None:
+    """Current occupancy from a vehicle position is used as a safe fallback."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    actual = schedule.journeys(
+        now_sydney(),
+        {},
+        {"commute": Journey("commute", "EPP", "PAR")},
+        {("TRIP_550", "20261228"): "moderate"},
+    )["commute"]
+    bus = next(item for item in actual if item["line"] == "550")
+
+    assert bus["occupancy"] == "moderate"
+    assert bus["origin"] == "Epping Station"
+    tomorrow_bus = next(
+        item
+        for item in actual
+        if item["line"] == "550" and item["scheduled"].startswith("2026-12-29")
+    )
+    assert "occupancy" not in tomorrow_bus
+
+
+def test_date_less_vehicle_occupancy_does_not_match_next_physical_day() -> None:
+    """A recurring >24-hour trip doesn't inherit occupancy into tomorrow."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    schedule.stop_times["EPP"] = [
+        replace(stop_time, departure_time="24:45:00")
+        if stop_time.trip_id == "TRIP_550"
+        else stop_time
+        for stop_time in schedule.stop_times["EPP"]
+    ]
+    schedule.stop_times["PAR"] = [
+        replace(stop_time, arrival_time="25:30:00", departure_time="25:30:00")
+        if stop_time.trip_id == "TRIP_550"
+        else stop_time
+        for stop_time in schedule.stop_times["PAR"]
+    ]
+    actual = schedule.journeys(
+        datetime(2026, 12, 29, 0, 30, tzinfo=ZoneInfo("Australia/Sydney")),
+        {},
+        {"commute": Journey("commute", "EPP", "PAR")},
+        {("TRIP_550", ""): "moderate"},
+    )["commute"]
+    bus_departures = [item for item in actual if item["line"] == "550"]
+
+    assert bus_departures[0]["scheduled"] == "2026-12-29T00:45:00+11:00"
+    assert bus_departures[0]["occupancy"] == "moderate"
+    assert bus_departures[1]["scheduled"] == "2026-12-30T00:45:00+11:00"
+    assert "occupancy" not in bus_departures[1]
+
+
+def test_trip_origins_cover_all_supported_transport_modes() -> None:
+    """The first scheduled stop is exposed for each mode in a mixed feed fixture."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    actual = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
+
+    assert {
+        item["mode"] for item in actual if item["origin"] == "Epping Station"
+    } == {"train", "metro", "bus", "ferry", "tram"}
 
 
 def test_journeys_use_trip_delay_and_hide_expired_estimates() -> None:
@@ -820,6 +888,43 @@ def test_parse_trip_updates_supports_arrival_delay_and_skipped_stop() -> None:
 
     assert stop_update.arrival_delay == 180
     assert stop_update.skipped is True
+
+
+def test_parse_vehicle_positions_maps_trip_occupancy() -> None:
+    """A vehicle position's trip ID and service date key its occupancy."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    vehicle = feed.entity.add(id="bus").vehicle
+    vehicle.trip.trip_id = "TRIP_550"
+    vehicle.trip.start_date = "20261228"
+    vehicle.occupancy_status = 2
+    no_occupancy = feed.entity.add(id="no_occupancy").vehicle
+    no_occupancy.trip.trip_id = "TRIP_T9"
+
+    assert parse_vehicle_positions(feed.SerializeToString()) == {
+        ("TRIP_550", "20261228"): "moderate"
+    }
+
+
+def test_parse_vehicle_positions_ignores_missing_trip_and_preserves_unknown() -> None:
+    """Vehicle records without a trip are ignored; unknown levels stay safe."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    no_trip = feed.entity.add(id="no_trip").vehicle
+    no_trip.occupancy_status = 3
+    unknown = feed.entity.add(id="unknown").vehicle
+    unknown.trip.trip_id = "TRIP"
+    unknown.occupancy_status = 7
+
+    assert parse_vehicle_positions(feed.SerializeToString()) == {
+        ("TRIP", ""): "unknown"
+    }
+
+
+def test_parse_vehicle_positions_rejects_malformed_payload() -> None:
+    """Invalid vehicle-position protobuf data gets a controlled error."""
+    with pytest.raises(ValueError, match="vehicle-position feed is not valid"):
+        parse_vehicle_positions(b"\x80")
 
 
 def test_parse_trip_updates_rejects_malformed_payload() -> None:

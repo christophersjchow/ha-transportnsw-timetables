@@ -21,14 +21,16 @@ The integration matches static GTFS timetables with GTFS Realtime updates and ex
 
 Choose the matching network for each journey. Sydney Light Rail is split into its Inner West (L1) and CBD & South East (L2/L3/LX) feeds; Parramatta Light Rail has its own feed.
 
-All journeys on the same feed share one coordinator. It makes one realtime request every 30 seconds for that feed, regardless of the number of journeys, and refreshes its cached static timetable every 24 hours. Each feed's timetable is cached separately. The last valid timetable remains available if a scheduled refresh fails.
+All journeys on the same feed share one coordinator. It requests trip updates and vehicle positions once every 30 seconds for that feed, regardless of the number of journeys, and refreshes its cached static timetable every 24 hours. Requests sharing the API key are spaced to stay under TfNSW's five-per-second throttle. Each feed's timetable is cached separately. The last valid timetable remains available if a scheduled refresh fails.
 
-Sydney Trains feeds can provide predictive occupancy, including per-carriage values. The integration maps TfNSW's 0–6 statuses to the Departures card's shared labels (empty, low, moderate, high, very_high, full, or unknown). Occupancy is omitted when TfNSW does not provide it.
+The matching vehicle-position feeds are available for buses, Sydney Trains, Metro, ferries, and each supported light-rail network. The integration maps a vehicle's current occupancy to the Departures card's shared labels (empty, low, moderate, high, very_high, full, or unknown). Predictive departure occupancy and per-carriage values from trip updates take precedence when present, especially for trains. If TfNSW does not publish a matching vehicle or occupancy value, the integration omits occupancy rather than estimating it. Vehicle-position access is optional at runtime: if that endpoint rejects the key or is unavailable, departure times continue updating without current-vehicle occupancy.
+
+Add the **Public Transport – Realtime Vehicle Positions** product to the TfNSW API key to receive current occupancy. At the 30-second update interval, using all seven supported feeds makes up to 40,320 realtime requests per day, plus daily schedule refreshes; the default Bronze allowance is 60,000 requests per day. Additional use of the same key also counts against that shared allowance.
 
 ## Requirements
 
 - Home Assistant 2025.3 or later, for config subentries
-- A TfNSW Open Data API key with access to the public transport timetable and realtime feeds
+- A TfNSW Open Data API key with access to the public transport timetable and realtime feeds. Vehicle-position product access is needed for current-vehicle occupancy.
 
 Create an API key in your [TfNSW Open Data Hub account](https://opendata.transport.nsw.gov.au/).
 
@@ -49,7 +51,7 @@ Each configured journey creates a timestamp sensor with:
 
 - departures_version: 2
 - Origin and destination IDs, attribution, and journey name
-- An ordered list of matching direct trips, with line, mode, destination, scheduled and estimated departure times, platform, line colour, delay, cancellation, and occupancy when available
+- An ordered list of matching direct trips, with line, mode, trip origin, destination, scheduled and estimated departure times, platform, line colour, delay, cancellation, and occupancy when available
 - Scheduled and estimated destination arrival times as additional attributes on each trip
 
 The sensor's unique ID stays tied to its configured journey when the display name changes. Each sensor belongs to its journey subentry, so removing a journey also removes its sensor and device.

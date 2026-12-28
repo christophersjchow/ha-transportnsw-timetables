@@ -292,6 +292,21 @@ def empty_realtime_feed() -> bytes:
     return feed.SerializeToString()
 
 
+def vehicle_positions_feed(
+    trip_id: str = "TRIP_T9",
+    start_date: str = "20261228",
+    occupancy: int = 2,
+) -> bytes:
+    """Build a minimal GTFS Realtime vehicle-position fixture."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    vehicle = feed.entity.add(id="vehicle").vehicle
+    vehicle.trip.trip_id = trip_id
+    vehicle.trip.start_date = start_date
+    vehicle.occupancy_status = occupancy
+    return feed.SerializeToString()
+
+
 def now_sydney() -> datetime:
     """Return a fixed timestamp used by GTFS parser tests."""
     return datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Australia/Sydney"))

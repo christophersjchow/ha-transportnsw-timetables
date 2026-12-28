@@ -22,9 +22,10 @@ from custom_components.transportnsw_timetables import async_migrate_entry
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
+from custom_components.transportnsw_timetables.api import TfNSWApiError
 from custom_components.transportnsw_timetables.gtfs import Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
-from tests.helpers import empty_realtime_feed, schedule_bundle
+from tests.helpers import empty_realtime_feed, schedule_bundle, vehicle_positions_feed
 
 
 @pytest.mark.parametrize(
@@ -83,6 +84,10 @@ async def test_setup_entry_creates_direct_journey_sensor(hass: HomeAssistant) ->
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
             return_value=empty_realtime_feed(),
         ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
+            return_value=vehicle_positions_feed(start_date=""),
+        ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -99,6 +104,8 @@ async def test_setup_entry_creates_direct_journey_sensor(hass: HomeAssistant) ->
     assert entity.attributes["attribution"] == "Transport for NSW"
     assert entity.attributes["departures"][0]["line"] == "T9"
     assert entity.attributes["departures"][0]["headsign"] == "Parramatta Station"
+    assert entity.attributes["departures"][0]["origin"] == "Epping Station"
+    assert entity.attributes["departures"][0]["occupancy"] == "moderate"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -110,6 +117,7 @@ async def test_cold_start_schedule_failure_obeys_retry_interval(
     client = type("Client", (), {})()
     client.async_get_schedule = AsyncMock(side_effect=OSError("offline"))
     client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
     coordinator = TransportNSWCoordinator(
         hass,
         client,
@@ -133,6 +141,7 @@ async def test_one_feed_coordinator_serves_multiple_journeys(
     client = type("Client", (), {})()
     client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
     client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
     coordinator = TransportNSWCoordinator(
         hass,
         client,
@@ -149,6 +158,31 @@ async def test_one_feed_coordinator_serves_multiple_journeys(
     assert set(coordinator.data) == {"journey-one", "journey-two"}
     client.async_get_schedule.assert_awaited_once()
     client.async_get_trip_updates.assert_awaited_once()
+    client.async_get_vehicle_positions.assert_awaited_once()
+
+
+async def test_vehicle_position_failure_does_not_hide_departures(
+    hass: HomeAssistant,
+) -> None:
+    """A vehicle-position permission problem leaves timetable departures live."""
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(
+        side_effect=TfNSWApiError("rejected", status=403)
+    )
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "vehicle-permission-test",
+        "buses",
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.data is not None
+    assert coordinator.data["journey"]
 
 
 async def test_station_board_migration_keeps_credentials(
@@ -186,6 +220,10 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         ),
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
+            return_value=empty_realtime_feed(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
             return_value=empty_realtime_feed(),
         ),
     ):

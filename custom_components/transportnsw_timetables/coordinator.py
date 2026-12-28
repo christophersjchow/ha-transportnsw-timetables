@@ -20,10 +20,17 @@ from .api import TfNSWApiError, TfNSWClient
 from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    FEEDS,
     SCHEDULE_REFRESH_INTERVAL,
     SCHEDULE_RETRY_INTERVAL,
+    VEHICLE_POSITIONS_RETRY_INTERVAL,
 )
-from .gtfs import GtfsSchedule, Journey, parse_trip_updates
+from .gtfs import (
+    GtfsSchedule,
+    Journey,
+    parse_trip_updates,
+    parse_vehicle_positions,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +54,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
         self.client = client
+        self.feed_name = FEEDS[feed_id].name
         self.journeys = journeys
         self.stop_ids = {
             stop_id
@@ -56,6 +64,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self.schedule: GtfsSchedule | None = None
         self._schedule_loaded_at: datetime | None = None
         self._schedule_retry_after: datetime | None = None
+        self._vehicle_positions_retry_after: datetime | None = None
         self._store: Store[dict[str, str]] = Store(
             hass, 1, f"{DOMAIN}_{entry_id}_{feed_id}_schedule"
         )
@@ -135,8 +144,43 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         except (TfNSWApiError, ValueError, OSError) as err:
             raise UpdateFailed(f"Could not refresh TfNSW realtime data: {err}") from err
 
+        vehicle_occupancy: dict[tuple[str, str], str] = {}
+        if (
+            self._vehicle_positions_retry_after is None
+            or now >= self._vehicle_positions_retry_after
+        ):
+            try:
+                position_payload = await self.client.async_get_vehicle_positions()
+                vehicle_occupancy = await self.hass.async_add_executor_job(
+                    parse_vehicle_positions, position_payload
+                )
+                self._vehicle_positions_retry_after = None
+            except (TfNSWApiError, ValueError, OSError) as err:
+                self._vehicle_positions_retry_after = (
+                    now + VEHICLE_POSITIONS_RETRY_INTERVAL
+                )
+                if isinstance(err, TfNSWApiError) and err.status in {401, 403}:
+                    _LOGGER.warning(
+                        "TfNSW vehicle positions are unavailable for %s "
+                        "(HTTP %s); check API product access and request limits. "
+                        "Departures will continue without this occupancy data.",
+                        self.feed_name,
+                        err.status,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Could not refresh TfNSW vehicle positions for %s; "
+                        "departures will continue without this occupancy data: %s",
+                        self.feed_name,
+                        err,
+                    )
+
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
         return await self.hass.async_add_executor_job(
-            self.schedule.journeys, dt_util.now(), realtime, self.journeys
+            self.schedule.journeys,
+            dt_util.now(),
+            realtime,
+            self.journeys,
+            vehicle_occupancy,
         )

@@ -229,6 +229,7 @@ class GtfsSchedule:
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]
     trip_stop_times: dict[str, list[StopTime]]
+    trip_origins: dict[str, str]
     trips_by_block: dict[tuple[str, str], list[Trip]]
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
@@ -361,6 +362,13 @@ class GtfsSchedule:
                     rows.sort(key=lambda item: item.sequence)
                 for rows in stop_times.values():
                     rows.sort(key=lambda item: item.sequence)
+                trip_origins = {
+                    trip_id: stop_lookup[station_id].name
+                    for trip_id, rows in trip_stop_times.items()
+                    if rows
+                    and (station_id := rows[0].station_id or rows[0].stop_id)
+                    in stop_lookup
+                }
 
                 trips_by_block: dict[tuple[str, str], list[Trip]] = {}
                 for trip in trips.values():
@@ -431,6 +439,7 @@ class GtfsSchedule:
             trips=trips,
             stop_times=stop_times,
             trip_stop_times=trip_stop_times,
+            trip_origins=trip_origins,
             trips_by_block=trips_by_block,
             calendar=calendar,
             calendar_dates=calendar_dates,
@@ -522,6 +531,7 @@ class GtfsSchedule:
         now: datetime,
         realtime: dict[tuple[str, str], RealtimeTrip],
         journeys: Mapping[str, Journey],
+        vehicle_occupancy: Mapping[tuple[str, str], str] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Build upcoming direct trips for every configured origin and destination."""
         local_now = now.astimezone(self.timezone)
@@ -619,6 +629,7 @@ class GtfsSchedule:
                         ),
                         "line": route.short_name or route.long_name,
                         "mode": _route_mode(route.route_type),
+                        "origin": self.trip_origins.get(trip.trip_id, origin.name),
                         "headsign": destination.name,
                         "scheduled": scheduled.isoformat(),
                         "estimated": estimated.isoformat(),
@@ -650,8 +661,27 @@ class GtfsSchedule:
                         item["color"] = route.color
                     if stop_time.platform:
                         item["platform"] = stop_time.platform
+                    current_vehicle_occupancy = None
+                    if vehicle_occupancy is not None:
+                        current_vehicle_occupancy = vehicle_occupancy.get(
+                            (trip.trip_id, service_date)
+                        )
+                        # A VehiclePosition's TripDescriptor may omit start_date.
+                        # Its occupancy describes a vehicle operating now. Only
+                        # use it for a departure on the current physical date;
+                        # GTFS times over 24:00 can put tomorrow's copy on a
+                        # service date that is still today.
+                        if (
+                            current_vehicle_occupancy is None
+                            and scheduled.date() <= local_now.date()
+                        ):
+                            current_vehicle_occupancy = vehicle_occupancy.get(
+                                (trip.trip_id, "")
+                            )
                     if origin_update and origin_update.occupancy is not None:
                         item["occupancy"] = origin_update.occupancy
+                    elif current_vehicle_occupancy is not None:
+                        item["occupancy"] = current_vehicle_occupancy
                     if origin_update and origin_update.occupancy_breakdowns:
                         item["occupancy_breakdowns"] = (
                             origin_update.occupancy_breakdowns
@@ -870,6 +900,29 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
             trip_delay=trip_delay,
             stops=stop_updates,
         )
+    return result
+
+
+def parse_vehicle_positions(payload: bytes) -> dict[tuple[str, str], str]:
+    """Decode current vehicle occupancy, keyed by GTFS trip and service date."""
+    message = FeedMessage()
+    try:
+        message.ParseFromString(payload)
+    except DecodeError as err:
+        raise ValueError("The vehicle-position feed is not valid GTFS Realtime") from err
+
+    result: dict[tuple[str, str], str] = {}
+    for entity in message.entity:
+        if not entity.HasField("vehicle"):
+            continue
+        vehicle = entity.vehicle
+        trip = vehicle.trip
+        if not trip.trip_id or not vehicle.HasField("occupancy_status"):
+            continue
+        occupancy = _occupancy(vehicle.occupancy_status)
+        if occupancy is not None:
+            start_date = trip.start_date if trip.HasField("start_date") else ""
+            result[(trip.trip_id, start_date)] = occupancy
     return result
 
 
