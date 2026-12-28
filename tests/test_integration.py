@@ -95,9 +95,8 @@ async def test_setup_entry_creates_direct_journey_sensor(hass: HomeAssistant) ->
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
-    assert (
-        entry.runtime_data.coordinators["sydneytrains"].update_interval
-        == timedelta(minutes=1)
+    assert entry.runtime_data.coordinators["sydneytrains"].update_interval == timedelta(
+        minutes=1
     )
     entity = next(
         state
