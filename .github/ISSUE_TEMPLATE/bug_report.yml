@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a problem with Transport NSW Timetables
+labels:
+  - bug
+body:
+  - type: input
+    id: integration-version
+    attributes:
+      label: Integration version
+      description: Find this in Settings → Devices & services → Transport NSW Timetables.
+    validations:
+      required: true
+  - type: input
+    id: home-assistant-version
+    attributes:
+      label: Home Assistant version
+    validations:
+      required: true
+  - type: dropdown
+    id: feed
+    attributes:
+      label: Feed
+      options:
+        - Sydney Trains
+        - Sydney Metro
+        - Buses
+        - Sydney Ferries
+        - Parramatta Light Rail
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened?
+      description: Include relevant logs after removing API keys and personal information.
+    validations:
+      required: true

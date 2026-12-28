@@ -1,0 +1,82 @@
+default_config:
+
+homeassistant:
+  name: Transport NSW Harness
+  time_zone: Australia/Sydney
+  unit_system: metric
+  country: AU
+
+lovelace:
+  mode: yaml
+  dashboards:
+    transport-nsw-harness:
+      mode: yaml
+      title: Transport test
+      icon: mdi:train
+      show_in_sidebar: true
+      filename: dashboards.yaml
+
+template:
+  - sensor:
+      - name: Departures Harness Epping Trains
+        unique_id: departures_harness_epping_trains
+        device_class: timestamp
+        state: "{{ (now() + timedelta(minutes=12)).isoformat() }}"
+        attributes:
+          departures_version: 2
+          stop_name: Epping Station
+          stop_id: EPP
+          attribution: Transport for NSW
+          departures: >-
+            {% set t = now() %}
+            {{ [
+              {"id": "harness:T9:1", "line": "T9", "mode": "train", "headsign": "City via Chatswood", "scheduled": (t + timedelta(minutes=12)).isoformat(), "estimated": (t + timedelta(minutes=14)).isoformat(), "realtime": true, "delay": 120, "platform": "1", "color": "#F6891F", "occupancy": "high", "occupancy_breakdowns": [{"type": "carriage", "label": "Carriages", "items": [{"id": 1, "label": "Carriage 1", "occupancy": "low"}, {"id": 2, "label": "Carriage 2", "occupancy": "moderate"}, {"id": 3, "label": "Carriage 3", "occupancy": "high"}, {"id": 4, "label": "Carriage 4", "occupancy": "very_high"}, {"id": 5, "label": "Carriage 5", "occupancy": "moderate"}, {"id": 6, "label": "Carriage 6", "occupancy": "low"}, {"id": 7, "label": "Carriage 7", "occupancy": "empty"}, {"id": 8, "label": "Carriage 8", "occupancy": "high"}]}]},
+              {"id": "harness:T1:2", "line": "T1", "mode": "train", "headsign": "Central", "scheduled": (t + timedelta(minutes=21)).isoformat(), "estimated": (t + timedelta(minutes=21)).isoformat(), "realtime": false, "platform": "2", "color": "#F6891F"},
+              {"id": "harness:M1:3", "line": "M1", "mode": "metro", "headsign": "Chatswood", "scheduled": (t + timedelta(minutes=28)).isoformat(), "estimated": (t + timedelta(minutes=28)).isoformat(), "realtime": false, "platform": "3", "color": "#1189CA"}
+            ] | to_json }}
+      - name: Departures Harness Bus Stop
+        unique_id: departures_harness_bus_stop
+        device_class: timestamp
+        state: "{{ (now() + timedelta(minutes=5)).isoformat() }}"
+        attributes:
+          departures_version: 2
+          stop_name: Epping Station, Beecroft Road
+          stop_id: BUS_EPP
+          attribution: Transport for NSW
+          departures: >-
+            {% set t = now() %}
+            {{ [
+              {"id": "harness:550:1", "line": "550", "mode": "bus", "headsign": "Macquarie Park", "scheduled": (t + timedelta(minutes=5)).isoformat(), "estimated": (t + timedelta(minutes=5)).isoformat(), "realtime": false, "color": "#00B5EF"},
+              {"id": "harness:290:2", "line": "290", "mode": "bus", "headsign": "City QVB", "scheduled": (t + timedelta(minutes=17)).isoformat(), "estimated": (t + timedelta(minutes=18)).isoformat(), "realtime": true, "delay": 60, "color": "#00B5EF"},
+              {"id": "harness:715:3", "line": "715", "mode": "bus", "headsign": "Carlingford Court", "scheduled": (t + timedelta(minutes=29)).isoformat(), "estimated": (t + timedelta(minutes=29)).isoformat(), "realtime": false, "color": "#00B5EF"}
+            ] | to_json }}
+      - name: Departures Harness Circular Quay
+        unique_id: departures_harness_circular_quay
+        device_class: timestamp
+        state: "{{ (now() + timedelta(minutes=9)).isoformat() }}"
+        attributes:
+          departures_version: 2
+          stop_name: Circular Quay Wharf 3
+          stop_id: F_CQ3
+          attribution: Transport for NSW
+          departures: >-
+            {% set t = now() %}
+            {{ [
+              {"id": "harness:F1:1", "line": "F1", "mode": "ferry", "headsign": "Manly", "scheduled": (t + timedelta(minutes=9)).isoformat(), "estimated": (t + timedelta(minutes=9)).isoformat(), "realtime": false, "platform": "3", "color": "#0099CC", "occupancy": "very_high", "occupancy_breakdowns": [{"type": "deck", "label": "Decks", "items": [{"id": "lower", "label": "Lower deck", "occupancy": "moderate"}, {"id": "upper", "label": "Upper deck", "occupancy": "very_high"}, {"id": "sun", "label": "Sun deck", "occupancy": "low"}]}]},
+              {"id": "harness:F4:2", "line": "F4", "mode": "ferry", "headsign": "Pyrmont Bay", "scheduled": (t + timedelta(minutes=25)).isoformat(), "estimated": (t + timedelta(minutes=25)).isoformat(), "realtime": false, "platform": "4", "color": "#0099CC"}
+            ] | to_json }}
+      - name: Departures Harness Parramatta Light Rail
+        unique_id: departures_harness_parramatta_lightrail
+        device_class: timestamp
+        state: "{{ (now() + timedelta(minutes=7)).isoformat() }}"
+        attributes:
+          departures_version: 2
+          stop_name: Parramatta Square
+          stop_id: PLR_PS
+          attribution: Transport for NSW
+          departures: >-
+            {% set t = now() %}
+            {{ [
+              {"id": "harness:L4:1", "line": "L4", "mode": "tram", "headsign": "Carlingford", "scheduled": (t + timedelta(minutes=7)).isoformat(), "estimated": (t + timedelta(minutes=7)).isoformat(), "realtime": false, "platform": "1", "color": "#F0A000"},
+              {"id": "harness:L4:2", "line": "L4", "mode": "tram", "headsign": "Westmead", "scheduled": (t + timedelta(minutes=18)).isoformat(), "estimated": (t + timedelta(minutes=19)).isoformat(), "realtime": true, "delay": 60, "platform": "2", "color": "#F0A000"}
+            ] | to_json }}

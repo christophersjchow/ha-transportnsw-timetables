@@ -1,18 +1,22 @@
-"""Read the Sydney Trains GTFS timetable and overlay GTFS Realtime updates."""
+"""Parse GTFS schedules and overlay TfNSW GTFS Realtime updates."""
 
 from __future__ import annotations
 
 import csv
 import io
 import zipfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, tzinfo
-from typing import Any
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from typing import Any, Iterator
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google.protobuf.message import DecodeError
-from google.transit import gtfs_realtime_pb2
 
 from .const import MAX_DEPARTURES
+from google.transit import gtfs_realtime_pb2
+
+from .tfnsw_realtime import CARRIAGE_PREDICTIVE_OCCUPANCY, FeedMessage
 
 
 @dataclass(frozen=True)
@@ -61,11 +65,13 @@ class StopTime:
 
 @dataclass(frozen=True)
 class RealtimeStopUpdate:
-    """A realtime estimate for one stop on a trip."""
+    """A realtime estimate and occupancy for one stop on a trip."""
 
     timestamp: int | None = None
     delay: int | None = None
     skipped: bool = False
+    occupancy: str | None = None
+    occupancy_breakdowns: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -77,53 +83,123 @@ class RealtimeTrip:
     stops: dict[str, RealtimeStopUpdate] = field(default_factory=dict)
 
 
-def _rows(archive: zipfile.ZipFile, filename: str) -> list[dict[str, str]]:
-    """Read a GTFS CSV file from a bundle, tolerating a top-level folder."""
+def _rows(archive: zipfile.ZipFile, filename: str) -> Iterator[dict[str, str]]:
+    """Stream a GTFS CSV file from a bundle, tolerating a top-level folder."""
     member = next(
-        (
-            name
-            for name in archive.namelist()
-            if name.rsplit("/", 1)[-1] == filename
-        ),
+        (name for name in archive.namelist() if name.rsplit("/", 1)[-1] == filename),
         None,
     )
     if member is None:
-        return []
+        return
     with archive.open(member) as raw:
         text = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
-        return list(csv.DictReader(text))
+        yield from csv.DictReader(text)
+
+
+def _cell(row: Mapping[str, str | None], name: str) -> str:
+    """Return a trimmed text cell, tolerating missing values in provider CSVs."""
+    value = row.get(name)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _calendar_row(row: Mapping[str, str | None]) -> dict[str, str] | None:
+    """Return a valid weekly service row, skipping truncated provider records."""
+    service_id = _cell(row, "service_id")
+    start_date = _cell(row, "start_date")
+    end_date = _cell(row, "end_date")
+    weekdays = {
+        day: _cell(row, day)
+        for day in (
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        )
+    }
+    if (
+        not service_id
+        or not start_date
+        or not end_date
+        or any(value not in {"0", "1"} for value in weekdays.values())
+    ):
+        return None
+    try:
+        datetime.strptime(start_date, "%Y%m%d")
+        datetime.strptime(end_date, "%Y%m%d")
+    except ValueError:
+        return None
+    return {
+        "service_id": service_id,
+        **weekdays,
+        "start_date": start_date,
+        "end_date": end_date,
+    }
+
+
+def _feed_timezone(archive: zipfile.ZipFile) -> tzinfo:
+    """Read the GTFS agency timezone, with TfNSW's NSW timezone as fallback."""
+    for row in _rows(archive, "agency.txt"):
+        name = _cell(row, "agency_timezone")
+        if not name:
+            continue
+        try:
+            return ZoneInfo(name)
+        except ZoneInfoNotFoundError:
+            continue
+    return ZoneInfo("Australia/Sydney")
 
 
 def _stop(row: dict[str, str]) -> Stop | None:
     """Build a stop record from a GTFS row."""
-    stop_id = row.get("stop_id", "").strip()
-    name = row.get("stop_name", "").strip()
+    stop_id = _cell(row, "stop_id")
+    name = _cell(row, "stop_name")
     if not stop_id or not name:
         return None
     return Stop(
         stop_id=stop_id,
         name=name,
-        code=row.get("stop_code", "").strip(),
-        platform=row.get("platform_code", "").strip(),
-        parent_station=row.get("parent_station", "").strip(),
-        location_type=row.get("location_type", "").strip(),
+        code=_cell(row, "stop_code"),
+        platform=_cell(row, "platform_code"),
+        parent_station=_cell(row, "parent_station"),
+        location_type=_cell(row, "location_type"),
     )
 
 
 def available_stops(bundle: bytes) -> list[Stop]:
     """Return selectable station rows, preferring station parents to platforms."""
-    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
-        all_stops = [
-            stop
-            for row in _rows(archive, "stops.txt")
-            if (stop := _stop(row)) is not None
-        ]
+    try:
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            all_stops = [
+                stop
+                for row in _rows(archive, "stops.txt")
+                if (stop := _stop(row)) is not None
+            ]
+    except (zipfile.BadZipFile, csv.Error, UnicodeDecodeError) as err:
+        raise ValueError("The timetable archive is malformed") from err
     stations = [
         stop
         for stop in all_stops
         if stop.location_type == "1" or not stop.parent_station
     ]
     return sorted(stations, key=lambda stop: (stop.name.casefold(), stop.stop_id))
+
+
+def search_stops(stops: list[Stop], query: str, limit: int) -> list[Stop]:
+    """Find station names, codes, and IDs matching a config-flow search."""
+    normalized = query.strip().casefold()
+    if not normalized:
+        return []
+    matches = [
+        stop
+        for stop in stops
+        if normalized in stop.name.casefold()
+        or normalized in stop.code.casefold()
+        or normalized in stop.stop_id.casefold()
+    ]
+    return matches[:limit]
 
 
 @dataclass
@@ -137,12 +213,16 @@ class GtfsSchedule:
     stop_times: dict[str, list[StopTime]]
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
+    timezone: tzinfo
 
     @classmethod
     def from_zip(cls, bundle: bytes, selected_stop_ids: set[str]) -> GtfsSchedule:
         """Parse selected stations' stop times and their referenced GTFS rows."""
+        if not selected_stop_ids:
+            raise ValueError("At least one station must be selected")
         try:
             with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                feed_timezone = _feed_timezone(archive)
                 all_stops = [
                     stop
                     for row in _rows(archive, "stops.txt")
@@ -160,13 +240,13 @@ class GtfsSchedule:
                     if stop.stop_id in selected_stop_ids
                 }
                 if len(stops) != len(selected_stop_ids):
-                    raise ValueError("One or more selected station IDs are not in the feed")
+                    raise ValueError(
+                        "One or more selected station IDs are not in the feed"
+                    )
 
                 # A station board includes stop times at its child platforms.
                 platform_to_station = {
-                    stop_id: station_id
-                    for station_id in selected_stop_ids
-                    for stop_id in (station_id,)
+                    stop_id: stop_id for stop_id in selected_stop_ids
                 }
                 for stop in all_stops:
                     if stop.parent_station in selected_stop_ids:
@@ -182,8 +262,10 @@ class GtfsSchedule:
                     trip_id = row.get("trip_id", "")
                     if station_id is None or not trip_id:
                         continue
+                    source_stop = stop_lookup.get(source_stop_id)
+                    if source_stop is None:
+                        continue
                     trip_ids.add(trip_id)
-                    source_stop = stop_lookup[source_stop_id]
                     stop_times[station_id].append(
                         StopTime(
                             trip_id=trip_id,
@@ -210,7 +292,7 @@ class GtfsSchedule:
                         trip_id=trip_id,
                         route_id=route_id,
                         service_id=service_id,
-                        headsign=row.get("trip_headsign", "").strip(),
+                        headsign=_cell(row, "trip_headsign"),
                     )
                     route_ids.add(route_id)
                     service_ids.add(service_id)
@@ -220,42 +302,63 @@ class GtfsSchedule:
                     route_id = row.get("route_id", "")
                     if route_id not in route_ids:
                         continue
-                    raw_color = row.get("route_color", "").strip()
+                    raw_color = _cell(row, "route_color")
                     routes[route_id] = Route(
                         route_id=route_id,
-                        short_name=row.get("route_short_name", "").strip(),
-                        long_name=row.get("route_long_name", "").strip(),
+                        short_name=_cell(row, "route_short_name"),
+                        long_name=_cell(row, "route_long_name"),
                         route_type=int(row.get("route_type", "3") or 3),
                         color=f"#{raw_color}" if raw_color else "",
                     )
 
-                calendar = {
-                    row["service_id"]: row
-                    for row in _rows(archive, "calendar.txt")
-                    if row.get("service_id") in service_ids
-                }
+                calendar = {}
+                for row in _rows(archive, "calendar.txt"):
+                    service = _calendar_row(row)
+                    if service and service["service_id"] in service_ids:
+                        calendar[service["service_id"]] = service
                 calendar_dates: dict[date, dict[str, int]] = {}
                 for row in _rows(archive, "calendar_dates.txt"):
-                    service_id = row.get("service_id", "")
+                    service_id = _cell(row, "service_id")
                     if service_id not in service_ids:
                         continue
-                    exception_date = datetime.strptime(row["date"], "%Y%m%d").date()
-                    calendar_dates.setdefault(exception_date, {})[service_id] = int(
-                        row.get("exception_type", "0")
-                    )
-        except (zipfile.BadZipFile, csv.Error, UnicodeDecodeError, KeyError) as err:
+                    try:
+                        exception_date = datetime.strptime(
+                            _cell(row, "date"), "%Y%m%d"
+                        ).date()
+                        exception_type = int(_cell(row, "exception_type"))
+                    except ValueError:
+                        continue
+                    if exception_type in {1, 2}:
+                        calendar_dates.setdefault(exception_date, {})[service_id] = (
+                            exception_type
+                        )
+        except (
+            zipfile.BadZipFile,
+            csv.Error,
+            UnicodeDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as err:
+            if isinstance(err, ValueError) and str(err).startswith(
+                "One or more selected"
+            ):
+                raise
             raise ValueError("The timetable archive is malformed") from err
 
         for rows in stop_times.values():
             rows.sort(key=lambda item: item.sequence)
         return cls(
             stops=stops,
-            stop_options=options,
+            stop_options=sorted(
+                options, key=lambda stop: (stop.name.casefold(), stop.stop_id)
+            ),
             routes=routes,
             trips=trips,
             stop_times=stop_times,
             calendar=calendar,
             calendar_dates=calendar_dates,
+            timezone=feed_timezone,
         )
 
     def departures(
@@ -265,13 +368,14 @@ class GtfsSchedule:
         realtime: dict[tuple[str, str], RealtimeTrip],
     ) -> dict[str, list[dict[str, Any]]]:
         """Build upcoming departures for every configured station."""
+        local_now = now.astimezone(timezone)
         results: dict[str, list[tuple[datetime, dict[str, Any]]]] = {
             stop_id: [] for stop_id in self.stops
         }
         service_days = (
-            now.date() - timedelta(days=1),
-            now.date(),
-            now.date() + timedelta(days=1),
+            local_now.date() - timedelta(days=1),
+            local_now.date(),
+            local_now.date() + timedelta(days=1),
         )
         for service_day in service_days:
             active_services = self._active_services(service_day)
@@ -286,13 +390,14 @@ class GtfsSchedule:
                     scheduled = _service_time(
                         service_day, stop_time.departure_time, timezone
                     )
-                    if scheduled < now - timedelta(minutes=1):
+                    if scheduled < local_now - timedelta(minutes=1):
                         continue
-
                     status = realtime.get((trip.trip_id, service_date))
                     if status is None:
                         status = realtime.get((trip.trip_id, ""))
-                    stop_update = status.stops.get(stop_time.stop_id) if status else None
+                    stop_update = (
+                        status.stops.get(stop_time.stop_id) if status else None
+                    )
                     if stop_update and stop_update.skipped:
                         continue
 
@@ -305,7 +410,7 @@ class GtfsSchedule:
                         estimated += timedelta(seconds=stop_update.delay)
                     elif status and status.trip_delay is not None:
                         estimated += timedelta(seconds=status.trip_delay)
-                    if estimated < now - timedelta(minutes=1):
+                    if estimated < local_now - timedelta(minutes=1):
                         continue
 
                     route = self.routes.get(trip.route_id)
@@ -323,7 +428,17 @@ class GtfsSchedule:
                         "estimated": estimated.isoformat(),
                         "realtime": bool(
                             status
-                            and (stop_update or status.trip_delay is not None or status.cancelled)
+                            and (
+                                (
+                                    stop_update
+                                    and (
+                                        stop_update.timestamp is not None
+                                        or stop_update.delay is not None
+                                    )
+                                )
+                                or status.trip_delay is not None
+                                or status.cancelled
+                            )
                         ),
                     }
                     delay = int((estimated - scheduled).total_seconds())
@@ -335,14 +450,18 @@ class GtfsSchedule:
                         item["color"] = route.color
                     if stop_time.platform:
                         item["platform"] = stop_time.platform
+                    if stop_update and stop_update.occupancy is not None:
+                        item["occupancy"] = stop_update.occupancy
+                    if stop_update and stop_update.occupancy_breakdowns:
+                        item["occupancy_breakdowns"] = stop_update.occupancy_breakdowns
                     results[station_id].append((estimated, item))
 
         return {
             station_id: [
                 item
-                for _, item in sorted(departures, key=lambda value: value[0])[
-                    :MAX_DEPARTURES
-                ]
+                for _, item in sorted(
+                    departures, key=lambda value: (value[0], value[1]["id"])
+                )[:MAX_DEPARTURES]
             ]
             for station_id, departures in results.items()
         }
@@ -375,13 +494,18 @@ class GtfsSchedule:
 
 def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:
     """Convert GTFS time, including values beyond 24:00, to a local timestamp."""
-    hours, minutes, seconds = (int(part) for part in value.split(":"))
+    try:
+        hours, minutes, seconds = (int(part) for part in value.split(":"))
+    except (ValueError, TypeError) as err:
+        raise ValueError(f"Invalid GTFS time: {value}") from err
+    if hours < 0 or minutes not in range(60) or seconds not in range(60):
+        raise ValueError(f"Invalid GTFS time: {value}")
     midnight = datetime.combine(service_day, time.min, tzinfo=timezone)
     return midnight + timedelta(hours=hours, minutes=minutes, seconds=seconds)
 
 
 def _route_mode(route_type: int) -> str:
-    """Map common base and TfNSW extended GTFS route types to card modes."""
+    """Map base and TfNSW extended route types to Departures card modes."""
     if route_type == 0 or 900 <= route_type < 1000:
         return "tram"
     if route_type == 1 or 400 <= route_type < 500:
@@ -395,9 +519,54 @@ def _route_mode(route_type: int) -> str:
     return "other"
 
 
+def _occupancy(value: int | None) -> str | None:
+    """Map TfNSW occupancy values to the card's shared normalized scale."""
+    if value is None:
+        return None
+    return {
+        0: "empty",
+        1: "low",
+        2: "moderate",
+        3: "high",
+        4: "very_high",
+        5: "full",
+        6: "full",
+    }.get(value, "unknown")
+
+
+def _carriage_details(stop_update: Any) -> list[dict[str, Any]]:
+    """Return normalized occupancy details for a train's carriages."""
+    details: list[dict[str, Any]] = []
+    for carriage in stop_update.Extensions[CARRIAGE_PREDICTIVE_OCCUPANCY]:
+        occupancy_value = None
+        if carriage.HasField("departure_occupancy_status"):
+            occupancy_value = carriage.departure_occupancy_status
+        elif carriage.HasField("occupancy_status"):
+            occupancy_value = carriage.occupancy_status
+        occupancy = _occupancy(occupancy_value)
+        if occupancy is None:
+            continue
+        position = (
+            carriage.position_in_consist
+            if carriage.HasField("position_in_consist")
+            else len(details) + 1
+        )
+        detail: dict[str, Any] = {
+            "id": position,
+            "label": (
+                carriage.name
+                if carriage.HasField("name") and carriage.name
+                else f"Carriage {position}"
+            ),
+            "occupancy": occupancy,
+        }
+        details.append(detail)
+    return sorted(details, key=lambda item: int(item["id"]))
+
+
 def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
     """Decode the binary GTFS Realtime trip-updates feed."""
-    message = gtfs_realtime_pb2.FeedMessage()
+    message = FeedMessage()
     try:
         message.ParseFromString(payload)
     except DecodeError as err:
@@ -428,13 +597,37 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
             elif stop_update.HasField("arrival"):
                 event = stop_update.arrival
             timestamp = event.time if event and event.HasField("time") else None
+            if timestamp is not None and timestamp < 0:
+                timestamp = None
+            if timestamp is not None:
+                try:
+                    datetime.fromtimestamp(timestamp, tz=timezone.utc)
+                except OverflowError, OSError, ValueError:
+                    timestamp = None
             delay = event.delay if event and event.HasField("delay") else None
+            occupancy = (
+                _occupancy(stop_update.departure_occupancy_status)
+                if stop_update.HasField("departure_occupancy_status")
+                else None
+            )
             stop_updates[stop_update.stop_id] = RealtimeStopUpdate(
                 timestamp=timestamp,
                 delay=delay,
                 skipped=(
                     stop_update.schedule_relationship
-                    == gtfs_realtime_pb2.StopTimeUpdate.SKIPPED
+                    == gtfs_realtime_pb2.TripUpdate.StopTimeUpdate.SKIPPED
+                ),
+                occupancy=occupancy,
+                occupancy_breakdowns=(
+                    [
+                        {
+                            "type": "carriage",
+                            "label": "Carriages",
+                            "items": carriages,
+                        }
+                    ]
+                    if (carriages := _carriage_details(stop_update))
+                    else []
                 ),
             )
         result[(trip_id, start_date)] = RealtimeTrip(

@@ -1,0 +1,22 @@
+title: Transport test
+views:
+  - title: Board fixtures
+    path: board-fixtures
+    icon: mdi:train
+    cards:
+      - type: custom:departures-card
+        title: Sydney Trains and Metro
+        entities:
+          - sensor.departures_harness_epping_trains
+      - type: custom:departures-card
+        title: Buses
+        entities:
+          - sensor.departures_harness_bus_stop
+      - type: custom:departures-card
+        title: Ferries
+        entities:
+          - sensor.departures_harness_circular_quay
+      - type: custom:departures-card
+        title: Light Rail
+        entities:
+          - sensor.departures_harness_parramatta_light_rail
