@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Transport NSW",
+        "description": "Enter your TfNSW Open Data API key.",
+        "data": {
+          "api_key": "API key"
+        }
+      },
+      "stops": {
+        "title": "Choose stations",
+        "description": "Create one departures sensor for each selected Sydney Trains station.",
+        "data": {
+          "stop_ids": "Stations"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The API key was rejected.",
+      "cannot_connect": "Could not connect to TfNSW.",
+      "invalid_feed": "The timetable response could not be read.",
+      "no_stops": "Choose at least one station."
+    },
+    "abort": {
+      "already_configured": "The Sydney Trains feed is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Stations",
+        "description": "Choose which stations have departure sensors.",
+        "data": {
+          "stop_ids": "Stations"
+        }
+      }
+    },
+    "error": {
+      "no_stops": "Choose at least one station."
+    }
+  }
+}
