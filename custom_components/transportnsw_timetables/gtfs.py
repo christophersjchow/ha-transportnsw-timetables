@@ -14,9 +14,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from google.protobuf.message import DecodeError
 
 from .const import MAX_DEPARTURES
-from google.transit import gtfs_realtime_pb2
-
-from .tfnsw_realtime import CARRIAGE_PREDICTIVE_OCCUPANCY, FeedMessage
+from .tfnsw_realtime import (
+    CARRIAGE_PREDICTIVE_OCCUPANCY,
+    FeedMessage,
+    STOP_SKIPPED,
+    TRIP_CANCELED,
+)
 
 
 @dataclass(frozen=True)
@@ -582,10 +585,7 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
         if not trip_id:
             continue
         start_date = trip_descriptor.start_date
-        cancelled = (
-            trip_descriptor.schedule_relationship
-            == gtfs_realtime_pb2.TripDescriptor.CANCELED
-        )
+        cancelled = trip_descriptor.schedule_relationship == TRIP_CANCELED
         trip_delay = update.delay if update.HasField("delay") else None
         stop_updates: dict[str, RealtimeStopUpdate] = {}
         for stop_update in update.stop_time_update:
@@ -613,10 +613,7 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
             stop_updates[stop_update.stop_id] = RealtimeStopUpdate(
                 timestamp=timestamp,
                 delay=delay,
-                skipped=(
-                    stop_update.schedule_relationship
-                    == gtfs_realtime_pb2.TripUpdate.StopTimeUpdate.SKIPPED
-                ),
+                skipped=(stop_update.schedule_relationship == STOP_SKIPPED),
                 occupancy=occupancy,
                 occupancy_breakdowns=(
                     [

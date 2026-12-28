@@ -5,12 +5,13 @@ from __future__ import annotations
 from datetime import date, timedelta
 from dataclasses import replace
 import io
+import subprocess
+import sys
 import zipfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
-from google.transit import gtfs_realtime_pb2
 
 from custom_components.transportnsw_timetables.gtfs import (
     GtfsSchedule,
@@ -30,8 +31,37 @@ from custom_components.transportnsw_timetables.gtfs import (
 from custom_components.transportnsw_timetables.tfnsw_realtime import (
     CARRIAGE_PREDICTIVE_OCCUPANCY,
     FeedMessage,
+    STOP_SKIPPED,
+    TRIP_CANCELED,
 )
 from tests.helpers import now_sydney, schedule_bundle
+
+
+def test_realtime_schema_isolated_from_other_integration_modules() -> None:
+    """A separately loaded GTFS schema cannot collide with this parser."""
+    script = """
+import importlib.util
+
+spec = importlib.util.find_spec("google.transit.gtfs_realtime_pb2")
+assert spec is not None and spec.origin is not None
+legacy_spec = importlib.util.spec_from_file_location(
+    "legacy_integration.gtfs_realtime_pb2", spec.origin
+)
+assert legacy_spec is not None and legacy_spec.loader is not None
+legacy_module = importlib.util.module_from_spec(legacy_spec)
+legacy_spec.loader.exec_module(legacy_module)
+
+from custom_components.transportnsw_timetables.tfnsw_realtime import FeedMessage
+
+feed = FeedMessage()
+feed.header.gtfs_realtime_version = "2.0"
+assert feed.header.gtfs_realtime_version == "2.0"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_available_stops_prefers_stations_and_sorts_names() -> None:
@@ -520,7 +550,7 @@ def test_parse_trip_updates_ignores_irrelevant_entities() -> None:
     empty_trip.stop_time_update.add(stop_id="EPP1")
     update = feed.entity.add(id="no_stop").trip_update
     update.trip.trip_id = "TRIP"
-    update.trip.schedule_relationship = gtfs_realtime_pb2.TripDescriptor.CANCELED
+    update.trip.schedule_relationship = TRIP_CANCELED
     update.stop_time_update.add()
     actual = parse_trip_updates(feed.SerializeToString())
 
@@ -585,7 +615,7 @@ def test_parse_trip_updates_supports_arrival_delay_and_skipped_stop() -> None:
     update.trip.trip_id = "TRIP"
     stop = update.stop_time_update.add(stop_id="EPP1")
     stop.arrival.delay = 180
-    stop.schedule_relationship = gtfs_realtime_pb2.TripUpdate.StopTimeUpdate.SKIPPED
+    stop.schedule_relationship = STOP_SKIPPED
 
     parsed = parse_trip_updates(feed.SerializeToString())
     stop_update = parsed[("TRIP", "")].stops["EPP1"]
