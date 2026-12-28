@@ -7,11 +7,13 @@ from dataclasses import replace
 import io
 import subprocess
 import sys
+from types import SimpleNamespace
 import zipfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+from google.protobuf import descriptor_pb2
 
 from custom_components.transportnsw_timetables.gtfs import (
     GtfsSchedule,
@@ -34,6 +36,7 @@ from custom_components.transportnsw_timetables.tfnsw_realtime import (
     STOP_SKIPPED,
     TRIP_CANCELED,
 )
+from custom_components.transportnsw_timetables import tfnsw_realtime
 from tests.helpers import now_sydney, schedule_bundle
 
 
@@ -62,6 +65,104 @@ assert feed.header.gtfs_realtime_version == "2.0"
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_realtime_schema_reuses_existing_tfnsw_extension(monkeypatch) -> None:
+    """A legacy module's extended schema can be loaded into a private pool."""
+    from google.transit import gtfs_realtime_pb2
+
+    file_proto = descriptor_pb2.FileDescriptorProto.FromString(
+        gtfs_realtime_pb2.DESCRIPTOR.serialized_pb
+    )
+    trip_update = next(
+        message for message in file_proto.message_type if message.name == "TripUpdate"
+    )
+    stop_update = next(
+        message
+        for message in trip_update.nested_type
+        if message.name == "StopTimeUpdate"
+    )
+    if not any(
+        field.name == "departure_occupancy_status" for field in stop_update.field
+    ):
+        occupancy_enum = stop_update.enum_type.add(name="TfnswOccupancyStatus")
+        for name, number in (
+            ("EMPTY", 0),
+            ("MANY_SEATS_AVAILABLE", 1),
+            ("FEW_SEATS_AVAILABLE", 2),
+            ("STANDING_ROOM_ONLY", 3),
+            ("CRUSHED_STANDING_ROOM_ONLY", 4),
+            ("FULL", 5),
+            ("NOT_ACCEPTING_PASSENGERS", 6),
+        ):
+            occupancy_enum.value.add(name=name, number=number)
+        stop_update.field.add(
+            name="departure_occupancy_status",
+            number=6,
+            label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+            type=descriptor_pb2.FieldDescriptorProto.TYPE_ENUM,
+            type_name=(
+                ".transit_realtime.TripUpdate.StopTimeUpdate.TfnswOccupancyStatus"
+            ),
+        )
+    stop_update.extension_range.add(start=1000, end=2000)
+
+    carriage = file_proto.message_type.add(name="CarriageDescriptor")
+    carriage_enum = carriage.enum_type.add(name="OccupancyStatus")
+    for name, number in (
+        ("EMPTY", 0),
+        ("MANY_SEATS_AVAILABLE", 1),
+        ("FEW_SEATS_AVAILABLE", 2),
+        ("STANDING_ROOM_ONLY", 3),
+        ("CRUSHED_STANDING_ROOM_ONLY", 4),
+        ("FULL", 5),
+        ("NOT_ACCEPTING_PASSENGERS", 6),
+    ):
+        carriage_enum.value.add(name=name, number=number)
+    for name, number, field_type in (
+        ("name", 1, descriptor_pb2.FieldDescriptorProto.TYPE_STRING),
+        ("position_in_consist", 2, descriptor_pb2.FieldDescriptorProto.TYPE_INT32),
+    ):
+        carriage.field.add(
+            name=name,
+            number=number,
+            label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+            type=field_type,
+        )
+    for name, number in (("occupancy_status", 3), ("departure_occupancy_status", 7)):
+        carriage.field.add(
+            name=name,
+            number=number,
+            label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL,
+            type=descriptor_pb2.FieldDescriptorProto.TYPE_ENUM,
+            type_name=".transit_realtime.CarriageDescriptor.OccupancyStatus",
+        )
+    file_proto.extension.add(
+        name="carriage_seq_predictive_occupancy",
+        number=1007,
+        label=descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED,
+        type=descriptor_pb2.FieldDescriptorProto.TYPE_MESSAGE,
+        type_name=".transit_realtime.CarriageDescriptor",
+        extendee=".transit_realtime.TripUpdate.StopTimeUpdate",
+    )
+
+    existing_descriptor = SimpleNamespace(
+        file=SimpleNamespace(serialized_pb=file_proto.SerializeToString())
+    )
+    existing_pool = SimpleNamespace(
+        FindMessageTypeByName=lambda name: existing_descriptor
+    )
+    monkeypatch.setattr(
+        tfnsw_realtime.descriptor_pool, "Default", lambda: existing_pool
+    )
+
+    feed_type, carriage_extension, _, _ = tfnsw_realtime._build_feed_type()
+    feed = feed_type()
+    feed.header.gtfs_realtime_version = "2.0"
+    carriage_message = feed.entity.add().trip_update.stop_time_update.add()
+    carriage_message.Extensions[carriage_extension].add(name="A", position_in_consist=1)
+
+    assert len(carriage_message.Extensions[carriage_extension]) == 1
 
 
 def test_available_stops_prefers_stations_and_sorts_names() -> None:

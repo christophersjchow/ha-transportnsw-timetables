@@ -105,13 +105,17 @@ def _build_feed_type() -> tuple[type, object, type, type]:
     if not stop_update.extension_range:
         stop_update.extension_range.add(start=1000, end=2000)
 
-    extension = file_proto.extension.add()
-    extension.name = "carriage_seq_predictive_occupancy"
-    extension.number = 1007
-    extension.label = descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED
-    extension.type = descriptor_pb2.FieldDescriptorProto.TYPE_MESSAGE
-    extension.type_name = ".transit_realtime.CarriageDescriptor"
-    extension.extendee = ".transit_realtime.TripUpdate.StopTimeUpdate"
+    if not any(
+        extension.name == "carriage_seq_predictive_occupancy"
+        for extension in file_proto.extension
+    ):
+        extension = file_proto.extension.add()
+        extension.name = "carriage_seq_predictive_occupancy"
+        extension.number = 1007
+        extension.label = descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED
+        extension.type = descriptor_pb2.FieldDescriptorProto.TYPE_MESSAGE
+        extension.type_name = ".transit_realtime.CarriageDescriptor"
+        extension.extendee = ".transit_realtime.TripUpdate.StopTimeUpdate"
 
     pool.AddSerializedFile(file_proto.SerializeToString())
     feed_type = message_factory.GetMessageClass(
