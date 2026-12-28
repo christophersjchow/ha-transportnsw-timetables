@@ -42,7 +42,7 @@ The tests use synthetic GTFS archives and protobuf messages. They do not need a 
 
 1. Create a focused branch from `main` and use a Conventional Commit title, such as `feat: add Sydney light rail feeds` or `fix: handle missing trip updates`.
 2. Describe the user-visible change and note any feed/API behavior that matters.
-3. Include relevant test and validation output. GitHub Actions runs the same quality, Home Assistant, HACS, and harness checks.
+3. Include relevant test and validation output. GitHub Actions runs the Python checks, Home Assistant and HACS validation, and Compose configuration validation.
 4. Keep the pull request free of unrelated formatting changes and secrets.
 
 The maintainer will review changes before merging. Releases are triggered manually by the maintainer after changes are merged.
