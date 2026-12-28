@@ -17,6 +17,7 @@ from google.protobuf import descriptor_pb2
 
 from custom_components.transportnsw_timetables.gtfs import (
     GtfsSchedule,
+    Journey,
     RealtimeStopUpdate,
     RealtimeTrip,
     Stop,
@@ -214,7 +215,7 @@ def test_search_stops_matches_name_code_and_id_with_limit() -> None:
 
 def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
     """The schedule aggregates platform departures into a station board."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
 
     assert schedule.stops["EPP"].name == "Epping Station"
     assert len(schedule.stop_times["EPP"]) == 5
@@ -237,13 +238,15 @@ def test_from_zip_rejects_malformed_zip() -> None:
 
 def test_from_zip_uses_feed_timezone_independent_of_home_assistant_timezone() -> None:
     """GTFS wall-clock departures and service dates use the feed's timezone."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     now_utc = datetime(2026, 12, 27, 22, 0, tzinfo=timezone.utc)
 
-    actual = schedule.departures(now_utc, schedule.timezone, {})
+    actual = schedule.journeys(
+        now_utc, {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )
 
     assert schedule.timezone == ZoneInfo("Australia/Sydney")
-    assert actual["EPP"][0]["scheduled"] == "2026-12-28T09:10:00+11:00"
+    assert actual["commute"][0]["scheduled"] == "2026-12-28T09:10:00+11:00"
 
 
 def test_from_zip_skips_calendar_rows_with_missing_cells() -> None:
@@ -262,15 +265,15 @@ def test_from_zip_skips_calendar_rows_with_missing_cells() -> None:
                 )
             target.writestr(name, contents)
 
-    schedule = GtfsSchedule.from_zip(malformed.getvalue(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(malformed.getvalue(), {"EPP", "PAR"})
 
     assert schedule.calendar == {}
     assert (
-        schedule.departures(
+        schedule.journeys(
             datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Australia/Sydney")),
-            schedule.timezone,
             {},
-        )["EPP"]
+            {"commute": Journey("commute", "EPP", "PAR")},
+        )["commute"]
         == []
     )
 
@@ -345,43 +348,53 @@ def test_from_zip_keeps_only_valid_referenced_calendar_exceptions() -> None:
     assert schedule.calendar_dates == {date(2026, 12, 28): {"WEEK": 2}}
 
 
-def test_departures_map_modes_and_order_by_estimated_time() -> None:
-    """Board rows include all supported modes and standard card fields."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
-    actual = schedule.departures(now_sydney(), ZoneInfo("Australia/Sydney"), {})
+def test_journeys_map_modes_and_order_by_estimated_departure() -> None:
+    """Direct journey rows include route mode and destination for the card."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    journeys = {"commute": Journey("commute", "EPP", "PAR")}
 
-    assert [item["line"] for item in actual["EPP"][:5]] == [
-        "T9",
-        "M1",
-        "550",
-        "F1",
-        "L4",
-    ]
-    assert [item["mode"] for item in actual["EPP"][:5]] == [
+    actual = schedule.journeys(now_sydney(), {}, journeys)["commute"]
+
+    assert [item["line"] for item in actual[:5]] == ["T9", "M1", "550", "F1", "L4"]
+    assert [item["mode"] for item in actual[:5]] == [
         "train",
         "metro",
         "bus",
         "ferry",
         "tram",
     ]
-    assert len(actual["EPP"]) == 10
-    assert actual["EPP"][0]["headsign"] == "Central"
-    assert actual["EPP"][0]["platform"] == "1"
-    assert actual["EPP"][0]["color"] == "#F6891F"
-    assert actual["EPP"][0]["realtime"] is False
+    assert actual[0]["headsign"] == "Parramatta Station"
+    assert actual[0]["platform"] == "1"
+    assert actual[0]["color"] == "#F6891F"
+    assert actual[0]["arrival_scheduled"] == "2026-12-28T10:00:00+11:00"
+    assert actual[0]["realtime"] is False
 
 
-def test_departures_overlay_delay_cancel_skip_and_occupancy() -> None:
-    """Realtime time, cancellation and carriage occupancy appear on card rows."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
+    """A trip qualifies only when it reaches the destination after the origin."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    assert schedule.has_direct_journey("EPP", "PAR") is True
+    schedule.stop_times["PAR"] = [
+        replace(stop_time, sequence=0) for stop_time in schedule.stop_times["PAR"]
+    ]
+
+    assert schedule.has_direct_journey("EPP", "PAR") is False
+    actual = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )
+    assert actual["commute"] == []
+
+
+def test_journeys_overlay_delay_cancel_skip_and_occupancy() -> None:
+    """Realtime departure estimates, cancellation, skips and occupancy are applied."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     now = now_sydney()
     predicted = now + timedelta(minutes=18)
     realtime = {
         ("TRIP_T9", "20261228"): RealtimeTrip(
-            cancelled=False,
             stops={
                 "EPP1": RealtimeStopUpdate(
-                    timestamp=int(predicted.timestamp()),
+                    departure_timestamp=int(predicted.timestamp()),
                     occupancy="high",
                     occupancy_breakdowns=[
                         {
@@ -398,11 +411,13 @@ def test_departures_overlay_delay_cancel_skip_and_occupancy() -> None:
         ),
         ("TRIP_M1", "20261228"): RealtimeTrip(cancelled=True),
         ("TRIP_550", "20261228"): RealtimeTrip(
-            stops={"EPP1": RealtimeStopUpdate(skipped=True)}
+            stops={"PAR": RealtimeStopUpdate(skipped=True)}
         ),
     }
 
-    actual = schedule.departures(now, ZoneInfo("Australia/Sydney"), realtime)["EPP"]
+    actual = schedule.journeys(
+        now, realtime, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
     today = {
         item["line"]: item
         for item in actual
@@ -417,16 +432,17 @@ def test_departures_overlay_delay_cancel_skip_and_occupancy() -> None:
 
 
 def test_occupancy_only_update_does_not_mark_scheduled_time_live() -> None:
-    """Passenger-load updates do not imply a live time estimate."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
-    now = now_sydney()
+    """Passenger-load updates do not imply a live departure estimate."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     realtime = {
         ("TRIP_T9", "20261228"): RealtimeTrip(
             stops={"EPP1": RealtimeStopUpdate(occupancy="low")}
         )
     }
 
-    actual = schedule.departures(now, ZoneInfo("Australia/Sydney"), realtime)["EPP"]
+    actual = schedule.journeys(
+        now_sydney(), realtime, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
     train = next(item for item in actual if item["line"] == "T9")
 
     assert train["realtime"] is False
@@ -434,22 +450,24 @@ def test_occupancy_only_update_does_not_mark_scheduled_time_live() -> None:
     assert train["estimated"] == train["scheduled"]
 
 
-def test_departures_use_trip_delay_and_hide_expired_estimates() -> None:
-    """Trip level delay is used when a stop update has no estimate."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+def test_journeys_use_trip_delay_and_hide_expired_estimates() -> None:
+    """Trip-level delay is used when a stop update has no estimate."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     now = now_sydney()
     realtime = {
         ("TRIP_T9", "20261228"): RealtimeTrip(trip_delay=60),
         ("TRIP_M1", "20261228"): RealtimeTrip(
             stops={
                 "EPP1": RealtimeStopUpdate(
-                    timestamp=int((now - timedelta(minutes=2)).timestamp())
+                    departure_timestamp=int((now - timedelta(minutes=2)).timestamp())
                 )
             }
         ),
     }
 
-    actual = schedule.departures(now, ZoneInfo("Australia/Sydney"), realtime)["EPP"]
+    actual = schedule.journeys(
+        now, realtime, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
     today = {
         item["line"]: item
         for item in actual
@@ -460,44 +478,48 @@ def test_departures_use_trip_delay_and_hide_expired_estimates() -> None:
     assert "M1" not in today
 
 
-def test_departures_include_trip_id_fallback_and_next_day_gtfs_time() -> None:
-    """Trip IDs without start dates can match, and GTFS accepts times over 24h."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
-    now = now_sydney()
+def test_journeys_include_trip_id_fallback_and_service_dates() -> None:
+    """Trip IDs without start dates still match their direct scheduled journey."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     realtime = {("TRIP_T9", ""): RealtimeTrip(trip_delay=120)}
 
-    actual = schedule.departures(now, ZoneInfo("Australia/Sydney"), realtime)["EPP"]
+    actual = schedule.journeys(
+        now_sydney(), realtime, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
 
     assert actual[0]["delay"] == 120
     assert actual[0]["scheduled"].startswith("2026-12-28T09:10")
-    assert _service_time(
-        date(2026, 12, 28), "24:10:00", ZoneInfo("Australia/Sydney")
-    ).date() == date(2026, 12, 29)
 
 
-def test_departures_skip_missing_trip_route_and_departure_time() -> None:
-    """Incomplete schedule references and empty departure times do not leak rows."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+def test_journeys_skip_missing_trip_route_or_departure_time() -> None:
+    """Incomplete schedule references do not leak malformed direct trips."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     schedule.stop_times["EPP"].extend(
         [
-            StopTime("MISSING_TRIP", "EPP1", "09:05:00", 0, "1"),
-            StopTime("TRIP_T9", "EPP1", "", 0, "1"),
-            StopTime("TRIP_NO_ROUTE", "EPP1", "09:06:00", 0, "1"),
+            StopTime("MISSING_TRIP", "EPP1", "09:05:00", 0, "1", "09:05:00"),
+            StopTime("TRIP_T9", "EPP1", "", 0, "1", ""),
+            StopTime("TRIP_NO_ROUTE", "EPP1", "09:06:00", 0, "1", "09:06:00"),
         ]
+    )
+    schedule.stop_times["PAR"].append(
+        StopTime("TRIP_NO_ROUTE", "PAR", "10:06:00", 1, "", "10:06:00")
     )
     schedule.trips["TRIP_NO_ROUTE"] = Trip(
         "TRIP_NO_ROUTE", "MISSING_ROUTE", "WEEK", "Nowhere"
     )
 
-    actual = schedule.departures(now_sydney(), schedule.timezone, {})["EPP"]
+    actual = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
 
-    assert len(actual) == 10
-    assert all(item["line"] != "" for item in actual)
+    today = [item for item in actual if item["scheduled"].startswith("2026-12-28")]
+    assert len(today) == 5
+    assert all(item["line"] != "" for item in today)
 
 
-def test_departures_omit_empty_route_color_and_platform() -> None:
+def test_journeys_omit_empty_route_color_and_platform() -> None:
     """Optional presentation fields stay absent when the GTFS values are blank."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     route = schedule.routes["T9"]
     schedule.routes["T9"] = replace(route, color="")
     schedule.stop_times["EPP"] = [
@@ -507,7 +529,9 @@ def test_departures_omit_empty_route_color_and_platform() -> None:
 
     train = next(
         item
-        for item in schedule.departures(now_sydney(), schedule.timezone, {})["EPP"]
+        for item in schedule.journeys(
+            now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+        )["commute"]
         if item["line"] == "T9"
     )
 
@@ -515,20 +539,21 @@ def test_departures_omit_empty_route_color_and_platform() -> None:
     assert "platform" not in train
 
 
-def test_departures_use_stop_specific_delay() -> None:
-    """A stop-specific delay is applied ahead of any trip-wide estimate."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+def test_journeys_use_stop_specific_delay_before_trip_delay() -> None:
+    """Origin-stop delay takes priority over a trip-wide estimate."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     realtime = {
         ("TRIP_T9", "20261228"): RealtimeTrip(
-            stops={"EPP1": RealtimeStopUpdate(delay=90)}
+            trip_delay=30,
+            stops={"EPP1": RealtimeStopUpdate(departure_delay=90)},
         )
     }
 
     train = next(
         item
-        for item in schedule.departures(now_sydney(), schedule.timezone, realtime)[
-            "EPP"
-        ]
+        for item in schedule.journeys(
+            now_sydney(), realtime, {"commute": Journey("commute", "EPP", "PAR")}
+        )["commute"]
         if item["line"] == "T9"
     )
 
@@ -581,7 +606,7 @@ def test_route_mode(route_type: int, expected: str) -> None:
 
 def test_calendar_exceptions_add_and_remove_services() -> None:
     """Date exceptions override weekly calendars."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     schedule.calendar_dates[date(2026, 12, 28)] = {"WEEK": 2, "SPECIAL": 1}
 
     assert schedule._active_services(date(2026, 12, 28)) == {"SPECIAL"}
@@ -589,7 +614,7 @@ def test_calendar_exceptions_add_and_remove_services() -> None:
 
 def test_calendar_without_active_weekday_returns_empty() -> None:
     """A service not operating on a weekday is not included."""
-    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     schedule.calendar["WEEK"]["monday"] = "0"
 
     assert schedule._active_services(date(2026, 12, 28)) == set()
@@ -616,7 +641,7 @@ def test_parse_trip_updates_uses_stop_delay_and_normalized_carriages() -> None:
 
     assert actual[("TRIP_T9", "20261228")].trip_delay == 42
     update_at_stop = actual[("TRIP_T9", "20261228")].stops["EPP1"]
-    assert update_at_stop.timestamp == 1_798_450_000
+    assert update_at_stop.departure_timestamp == 1_798_450_000
     assert update_at_stop.occupancy == "high"
     assert update_at_stop.occupancy_breakdowns == [
         {
@@ -638,7 +663,7 @@ def test_parse_trip_updates_ignores_unrepresentable_timestamp() -> None:
 
     parsed = parse_trip_updates(feed.SerializeToString())
 
-    assert parsed[("TRIP", "")].stops["EPP1"].timestamp is None
+    assert parsed[("TRIP", "")].stops["EPP1"].departure_timestamp is None
 
 
 def test_parse_trip_updates_ignores_irrelevant_entities() -> None:
@@ -671,7 +696,7 @@ def test_parse_trip_updates_keeps_stop_without_arrival_or_departure_estimate() -
 
     parsed = parse_trip_updates(feed.SerializeToString())
 
-    assert parsed[("TRIP", "")].stops["EPP1"].timestamp is None
+    assert parsed[("TRIP", "")].stops["EPP1"].departure_timestamp is None
     assert parsed[("TRIP", "")].stops["EPP1"].occupancy == "low"
 
 
@@ -693,7 +718,7 @@ def test_parse_trip_updates_ignores_negative_timestamps_and_uses_carriage_fallba
     parsed = parse_trip_updates(feed.SerializeToString())
     result = parsed[("TRIP", "")].stops["EPP1"]
 
-    assert result.timestamp is None
+    assert result.departure_timestamp is None
     assert result.occupancy_breakdowns[0]["items"] == [
         {"id": 1, "label": "Carriage 1", "occupancy": "moderate"}
     ]
@@ -721,7 +746,7 @@ def test_parse_trip_updates_supports_arrival_delay_and_skipped_stop() -> None:
     parsed = parse_trip_updates(feed.SerializeToString())
     stop_update = parsed[("TRIP", "")].stops["EPP1"]
 
-    assert stop_update.delay == 180
+    assert stop_update.arrival_delay == 180
     assert stop_update.skipped is True
 
 

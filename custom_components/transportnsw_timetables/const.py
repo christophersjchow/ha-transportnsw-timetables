@@ -7,13 +7,13 @@ from datetime import timedelta
 
 
 DOMAIN = "transportnsw_timetables"
+SUBENTRY_TYPE_JOURNEY = "journey"
 CONF_API_KEY = "api_key"
 CONF_FEED_ID = "feed_id"
-CONF_STOP_IDS = "stop_ids"
+CONF_JOURNEY_NAME = "journey_name"
+CONF_ORIGIN_STOP_ID = "origin_stop_id"
+CONF_DESTINATION_STOP_ID = "destination_stop_id"
 CONF_STOP_QUERY = "stop_query"
-CONF_ADD_MORE = "add_more"
-CONF_REMOVE_STOP_IDS = "remove_stop_ids"
-CONF_REPLACE_SELECTION = "replace_selection"
 
 API_BASE_URL = "https://api.transport.nsw.gov.au"
 

@@ -1,4 +1,4 @@
-"""Coordinate persisted schedules and realtime departure refreshes."""
+"""Coordinate shared timetables and realtime updates for configured journeys."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import base64
 import binascii
 import logging
 from datetime import datetime
+from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -22,20 +23,21 @@ from .const import (
     SCHEDULE_REFRESH_INTERVAL,
     SCHEDULE_RETRY_INTERVAL,
 )
-from .gtfs import GtfsSchedule, parse_trip_updates
+from .gtfs import GtfsSchedule, Journey, parse_trip_updates
 
 _LOGGER = logging.getLogger(__name__)
 
 
-class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
-    """Share one cached timetable and one realtime request among station entities."""
+class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any]]]]):
+    """Share one timetable and realtime request across journeys on a feed."""
 
     def __init__(
         self,
         hass: HomeAssistant,
         client: TfNSWClient,
-        stop_ids: set[str],
+        journeys: dict[str, Journey],
         entry_id: str,
+        feed_id: str,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -45,12 +47,17 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
         self.client = client
-        self.stop_ids = stop_ids
+        self.journeys = journeys
+        self.stop_ids = {
+            stop_id
+            for journey in journeys.values()
+            for stop_id in (journey.origin_stop_id, journey.destination_stop_id)
+        }
         self.schedule: GtfsSchedule | None = None
         self._schedule_loaded_at: datetime | None = None
         self._schedule_retry_after: datetime | None = None
         self._store: Store[dict[str, str]] = Store(
-            hass, 1, f"{DOMAIN}_{entry_id}_schedule"
+            hass, 1, f"{DOMAIN}_{entry_id}_{feed_id}_schedule"
         )
         self._cache_loaded = False
 
@@ -78,8 +85,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
         except (ValueError, binascii.Error, OSError) as err:
             _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
 
-    async def _async_update_data(self) -> dict[str, list[dict]]:
-        """Refresh realtime data and only redownload the timetable once a day."""
+    async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
+        """Refresh realtime data and download each timetable at most daily."""
         await self._async_load_cached_schedule()
         now = dt_util.now()
         refresh_due = (
@@ -130,4 +137,6 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict]]]):
 
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
-        return self.schedule.departures(dt_util.now(), self.schedule.timezone, realtime)
+        return await self.hass.async_add_executor_job(
+            self.schedule.journeys, dt_util.now(), realtime, self.journeys
+        )

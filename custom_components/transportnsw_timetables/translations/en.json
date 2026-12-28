@@ -3,25 +3,45 @@
     "step": {
       "user": {
         "title": "Connect to Transport NSW",
-        "description": "Choose a realtime feed and enter your TfNSW Open Data API key.",
+        "description": "Enter your TfNSW Open Data API key, choose a transport feed, and create your first direct journey.",
         "data": {
-          "feed_id": "Transport mode",
-          "api_key": "API key"
+          "api_key": "API key",
+          "feed_id": "Transport mode and network",
+          "journey_name": "Journey name (optional)"
         }
       },
-      "stop_search": {
-        "title": "Find stops",
-        "description": "Search by station or stop name, code, or GTFS ID. Search again to add stops from another area.",
+      "reconfigure": {
+        "title": "Update Transport NSW API key",
+        "description": "Enter the API key you want this account and all journeys to use.",
+        "data": {
+          "api_key": "API key",
+          "feed_id": "Transport mode and network"
+        }
+      },
+      "origin_search": {
+        "title": "Find the origin",
+        "description": "Search by station or stop name, code, or GTFS ID.",
         "data": {
           "stop_query": "Search"
         }
       },
-      "stops": {
-        "title": "Choose stops",
-        "description": "Select one or more matching stops. Enable Add more stops to search again before finishing.",
+      "origin_select": {
+        "title": "Choose the origin",
         "data": {
-          "stop_ids": "Stops",
-          "add_more": "Add more stops"
+          "origin_stop_id": "Origin"
+        }
+      },
+      "destination_search": {
+        "title": "Find the destination",
+        "description": "Search in the same transport feed for a destination served by the selected origin.",
+        "data": {
+          "stop_query": "Search"
+        }
+      },
+      "destination_select": {
+        "title": "Choose the destination",
+        "data": {
+          "destination_stop_id": "Destination"
         }
       }
     },
@@ -30,45 +50,75 @@
       "cannot_connect": "Could not connect to the selected TfNSW feed.",
       "invalid_feed": "The timetable feed was empty or invalid.",
       "no_stops_match": "No stops matched that search.",
-      "no_stops": "Choose at least one stop."
+      "same_stops": "Choose a different destination from the origin.",
+      "no_direct_trips": "This feed has no scheduled trips that stop at the origin and then the destination."
     },
     "abort": {
-      "already_configured": "This feed is already configured."
+      "already_configured": "This API key is already configured. Add a journey to the existing account instead."
     }
   },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Change stops",
-        "description": "Search stops to add. Select Replace selection to remove the current stops first.",
-        "data": {
-          "stop_query": "Search",
-          "replace_selection": "Replace current selection"
+  "config_subentries": {
+    "journey": {
+      "entry_type": "Journey",
+      "initiate_flow": {
+        "user": "Add journey",
+        "reconfigure": "Change journey"
+      },
+      "step": {
+        "user": {
+          "title": "Add a journey",
+          "description": "Choose a transport feed and name the journey. You can add more journeys to this API key later.",
+          "data": {
+            "feed_id": "Transport mode and network",
+            "journey_name": "Journey name (optional)"
+          }
+        },
+        "reconfigure": {
+          "title": "Change journey",
+          "description": "Choose the mode and display name, then select the origin and destination again.",
+          "data": {
+            "feed_id": "Transport mode and network",
+            "journey_name": "Journey name (optional)"
+          }
+        },
+        "origin_search": {
+          "title": "Find the origin",
+          "description": "Search by station or stop name, code, or GTFS ID.",
+          "data": {
+            "stop_query": "Search"
+          }
+        },
+        "origin_select": {
+          "title": "Choose the origin",
+          "data": {
+            "origin_stop_id": "Origin"
+          }
+        },
+        "destination_search": {
+          "title": "Find the destination",
+          "description": "Search in the same transport feed for a destination served by the selected origin.",
+          "data": {
+            "stop_query": "Search"
+          }
+        },
+        "destination_select": {
+          "title": "Choose the destination",
+          "data": {
+            "destination_stop_id": "Destination"
+          }
         }
       },
-      "stop_search": {
-        "title": "Find more stops",
-        "description": "Search by station or stop name, code, or GTFS ID.",
-        "data": {
-          "stop_query": "Search"
-        }
+      "error": {
+        "invalid_auth": "TfNSW rejected this API key.",
+        "cannot_connect": "Could not connect to the selected TfNSW feed.",
+        "invalid_feed": "The timetable feed was empty or invalid.",
+        "no_stops_match": "No stops matched that search.",
+        "same_stops": "Choose a different destination from the origin.",
+        "no_direct_trips": "This feed has no scheduled trips that stop at the origin and then the destination."
       },
-      "stops": {
-        "title": "Update stops",
-        "description": "Add the matching stops, remove selected existing stops, or search again.",
-        "data": {
-          "stop_ids": "Add stops",
-          "remove_stop_ids": "Remove stops",
-          "add_more": "Add more stops"
-        }
+      "abort": {
+        "already_configured": "This journey is already configured for this account."
       }
-    },
-    "error": {
-      "no_stops_match": "No stops matched that search.",
-      "no_stops": "Keep at least one stop selected."
-    },
-    "abort": {
-      "cannot_connect": "The current timetable is not available."
     }
   }
 }

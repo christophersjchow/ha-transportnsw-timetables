@@ -100,26 +100,7 @@ def schedule_bundle() -> bytes:
                 ("L4", "Carlingford"),
             )
         ],
-        "stop_times.txt": [
-            {
-                "trip_id": f"TRIP_{route}",
-                "arrival_time": time_value,
-                "departure_time": time_value,
-                "stop_id": stop,
-                "stop_sequence": str(index),
-            }
-            for index, (route, time_value, stop) in enumerate(
-                (
-                    ("T9", "09:10:00", "EPP1"),
-                    ("M1", "09:20:00", "EPP1"),
-                    ("550", "09:30:00", "EPP1"),
-                    ("F1", "09:40:00", "EPP1"),
-                    ("L4", "09:50:00", "EPP1"),
-                    ("T9", "10:00:00", "PAR"),
-                ),
-                1,
-            )
-        ],
+        "stop_times.txt": [],
         "calendar.txt": [
             {
                 "service_id": "WEEK",
@@ -135,6 +116,34 @@ def schedule_bundle() -> bytes:
             }
         ],
     }
+    for index, (route, time_value, arrival_value) in enumerate(
+        (
+            ("T9", "09:10:00", "10:00:00"),
+            ("M1", "09:20:00", "10:10:00"),
+            ("550", "09:30:00", "10:20:00"),
+            ("F1", "09:40:00", "10:30:00"),
+            ("L4", "09:50:00", "10:40:00"),
+        ),
+        1,
+    ):
+        tables["stop_times.txt"].extend(
+            [
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": time_value,
+                    "departure_time": time_value,
+                    "stop_id": "EPP1",
+                    "stop_sequence": str(index * 2 - 1),
+                },
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": arrival_value,
+                    "departure_time": arrival_value,
+                    "stop_id": "PAR",
+                    "stop_sequence": str(index * 2),
+                },
+            ]
+        )
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for filename, rows in tables.items():
