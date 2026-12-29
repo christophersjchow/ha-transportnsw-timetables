@@ -15,7 +15,7 @@ _SYDNEY = ZoneInfo("Australia/Sydney")
 _ROUTE_CODE = re.compile(r"^\s*([A-Za-z]{1,3}\s*\d{1,4}|\d{1,4})(?:\b|$)")
 _MAX_MATCH_DIFFERENCE = timedelta(seconds=90)
 _PLATFORM_SUFFIX = re.compile(r"(?:platform|track)\s+(.+)$", re.IGNORECASE)
-_STATION_PLATFORM_CODE = re.compile(r"^[A-Z]{3,4}(\\d+[A-Z]?)$", re.IGNORECASE)
+_STATION_PLATFORM_CODE = re.compile(r"^[A-Z]{3,4}(\d+[A-Z]?)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
