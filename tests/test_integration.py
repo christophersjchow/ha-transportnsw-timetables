@@ -194,8 +194,8 @@ async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cach
                 "departureTimePlanned": "2026-12-28T09:10:00+11:00",
                 "transportation": {"number": "T9", "destination": {"name": "City"}},
                 "location": {
-                    "disassembledName": "Epping Station, Platform 1",
-                    "properties": {"platform": "1"},
+                    "disassembledName": "Epping Station, Platform 2",
+                    "properties": {"platform": "2"},
                 },
             }
         ]
@@ -223,9 +223,9 @@ async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cach
 
     assert coordinator.data is not None
     t9 = next(item for item in coordinator.data["journey-one"] if item["line"] == "T9")
-    assert t9["platform"] == "1"
+    assert t9["platform"] == "2"
     client.async_get_departure_board.assert_awaited_once_with(
-        "Epping Station", now_sydney()
+        "Epping Station", now_sydney() + timedelta(minutes=10)
     )
 
 
