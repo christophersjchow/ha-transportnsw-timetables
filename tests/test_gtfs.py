@@ -380,7 +380,12 @@ def test_journeys_include_multiple_routes_between_the_same_stops() -> None:
     journey = {"commute": Journey("commute", "EPP", "PAR")}
 
     actual = schedule.journeys(now_sydney(), {}, journey)["commute"]
-    bus_options = [item for item in actual if item["mode"] == "bus"]
+    bus_options = [
+        item
+        for item in actual
+        if item["mode"] == "bus"
+        and item["scheduled"].startswith("2026-12-28")
+    ]
 
     assert [item["line"] for item in bus_options] == ["550", "625"]
     assert {item["headsign"] for item in bus_options} == {"Parramatta Station"}

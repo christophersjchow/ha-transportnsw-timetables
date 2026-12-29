@@ -97,6 +97,7 @@ async def test_client_requests_departure_board_with_station_and_local_time() -> 
                 b'"disassembledName":"Parramatta Station","type":"stop","isBest":true}]}',
             ),
             _Response(200),
+            _Response(200),
         ]
     )
     client = TfNSWClient(
