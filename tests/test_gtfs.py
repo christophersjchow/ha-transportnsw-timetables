@@ -17,6 +17,7 @@ from google.protobuf import descriptor_pb2
 
 from custom_components.transportnsw_timetables.gtfs import (
     DestinationStopGroup,
+    GtfsArchiveError,
     GtfsSchedule,
     Journey,
     RealtimeStopUpdate,
@@ -227,11 +228,11 @@ def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
 
 
 def test_from_zip_rejects_empty_or_unknown_stop_selection() -> None:
-    """A config entry cannot load a board absent from its schedule."""
+    """An unknown configured stop is reported without hiding available stops."""
     with pytest.raises(ValueError, match="At least one"):
         GtfsSchedule.from_zip(schedule_bundle(), set())
-    with pytest.raises(ValueError, match="selected station IDs"):
-        GtfsSchedule.from_zip(schedule_bundle(), {"missing"})
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"missing"})
+    assert schedule.missing_stop_ids == {"missing"}
 
 
 def test_from_zip_rejects_malformed_zip() -> None:
@@ -253,8 +254,8 @@ def test_from_zip_uses_feed_timezone_independent_of_home_assistant_timezone() ->
     assert actual["commute"][0]["scheduled"] == "2026-12-28T09:10:00+11:00"
 
 
-def test_from_zip_skips_calendar_rows_with_missing_cells() -> None:
-    """A truncated weekly calendar record does not poison later coordinator refreshes."""
+def test_from_zip_rejects_calendar_rows_with_missing_cells() -> None:
+    """A referenced service cannot be accepted without a usable calendar row."""
     malformed = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(schedule_bundle())) as source,
@@ -269,21 +270,12 @@ def test_from_zip_skips_calendar_rows_with_missing_cells() -> None:
                 )
             target.writestr(name, contents)
 
-    schedule = GtfsSchedule.from_zip(malformed.getvalue(), {"EPP", "PAR"})
-
-    assert schedule.calendar == {}
-    assert (
-        schedule.journeys(
-            datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Australia/Sydney")),
-            {},
-            {"commute": Journey("commute", "EPP", "PAR")},
-        )["commute"]
-        == []
-    )
+    with pytest.raises(GtfsArchiveError, match="calendar"):
+        GtfsSchedule.from_zip(malformed.getvalue(), {"EPP", "PAR"})
 
 
-def test_from_zip_skips_calendar_rows_with_invalid_dates() -> None:
-    """Impossible dates in a provider calendar are skipped safely."""
+def test_from_zip_rejects_calendar_rows_with_invalid_dates() -> None:
+    """An impossible date cannot become an accepted service definition."""
     malformed = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(schedule_bundle())) as source,
@@ -298,9 +290,8 @@ def test_from_zip_skips_calendar_rows_with_invalid_dates() -> None:
                 )
             target.writestr(name, contents)
 
-    schedule = GtfsSchedule.from_zip(malformed.getvalue(), {"EPP"})
-
-    assert schedule.calendar == {}
+    with pytest.raises(GtfsArchiveError, match="calendar"):
+        GtfsSchedule.from_zip(malformed.getvalue(), {"EPP"})
 
 
 def test_from_zip_falls_back_to_sydney_for_missing_or_unknown_timezone() -> None:
@@ -326,7 +317,7 @@ def test_from_zip_falls_back_to_sydney_for_missing_or_unknown_timezone() -> None
 
 
 def test_from_zip_keeps_only_valid_referenced_calendar_exceptions() -> None:
-    """Bad and unrelated calendar exceptions are ignored while valid ones load."""
+    """Malformed exceptions for unrelated services do not poison valid rows."""
     malformed = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(schedule_bundle())) as source,
@@ -340,10 +331,8 @@ def test_from_zip_keeps_only_valid_referenced_calendar_exceptions() -> None:
         target.writestr(
             "feed/calendar_dates.txt",
             b"service_id,date,exception_type\n"
-            b"UNKNOWN,20261228,1\n"
-            b"WEEK,not-a-date,1\n"
-            b"WEEK,20261228,bad\n"
-            b"WEEK,20261228,3\n"
+            b"UNKNOWN,not-a-date,bad\n"
+            b"UNKNOWN,20261228,3\n"
             b"WEEK,20261228,2\n",
         )
 

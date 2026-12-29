@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -82,12 +83,27 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         )
         self._cache_loaded = False
 
+    def _log_missing_stop_ids(self, schedule: GtfsSchedule) -> None:
+        """Report configured stops that the latest feed no longer includes."""
+        if schedule.missing_stop_ids:
+            _LOGGER.warning(
+                "The %s timetable no longer contains selected stop IDs %s; "
+                "journeys using those stops will have no departures",
+                self.feed_name,
+                sorted(schedule.missing_stop_ids),
+            )
+
     async def _async_load_cached_schedule(self) -> None:
         """Restore a stored timetable before the first realtime refresh."""
         if self._cache_loaded:
             return
+        try:
+            cached = await self._store.async_load()
+        except HomeAssistantError, OSError, ValueError, TypeError, KeyError:
+            # Storage failures should fall through to the provider.
+            _LOGGER.warning("Could not read the cached TfNSW timetable")
+            return
         self._cache_loaded = True
-        cached = await self._store.async_load()
         if not isinstance(cached, dict):
             return
         encoded = cached.get("bundle")
@@ -97,13 +113,25 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         try:
             bundle = base64.b64decode(encoded, validate=True)
             timestamp = dt_util.parse_datetime(loaded_at)
-            if timestamp is None:
-                raise ValueError("Invalid stored timetable timestamp")
+            if (
+                timestamp is None
+                or timestamp.tzinfo is None
+                or timestamp.utcoffset() is None
+            ):
+                raise ValueError("Invalid or timezone-naive stored timetable timestamp")
             self.schedule = await self.hass.async_add_executor_job(
                 GtfsSchedule.from_zip, bundle, self.stop_ids
             )
+            self._log_missing_stop_ids(self.schedule)
+            now = dt_util.now()
+            if timestamp > now:
+                _LOGGER.warning(
+                    "The cached TfNSW timetable timestamp is in the future; "
+                    "the timetable will refresh now"
+                )
+                timestamp = now - SCHEDULE_REFRESH_INTERVAL
             self._schedule_loaded_at = timestamp
-        except (ValueError, binascii.Error, OSError) as err:
+        except (ValueError, binascii.Error, OSError, EOFError, RuntimeError) as err:
             _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
 
     async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
@@ -126,6 +154,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 )
                 loaded_at = dt_util.now()
                 self.schedule = schedule
+                self._log_missing_stop_ids(schedule)
                 self._schedule_loaded_at = loaded_at
                 self._schedule_retry_after = None
                 try:
@@ -135,7 +164,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                             "loaded_at": loaded_at.isoformat(),
                         }
                     )
-                except OSError, TypeError:
+                except HomeAssistantError, OSError, TypeError, ValueError:
+                    # A write failure must not discard the fresh schedule.
                     _LOGGER.warning("Could not persist the TfNSW timetable cache")
             except (TfNSWApiError, ValueError, OSError) as err:
                 self._schedule_retry_after = now + SCHEDULE_RETRY_INTERVAL
