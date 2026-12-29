@@ -187,8 +187,6 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                         err,
                     )
 
-        await self._async_refresh_departure_boards(now)
-
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
         departures = await self.hass.async_add_executor_job(
@@ -198,6 +196,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self.journeys,
             vehicle_occupancy,
         )
+        await self._async_refresh_departure_boards(now, departures)
         for journey_id, items in departures.items():
             origin_stop_id = self.journeys[journey_id].origin_stop_id
             enriched = merge_platforms(
@@ -228,14 +227,18 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             departures[journey_id] = enriched
         return departures
 
-    async def _async_refresh_departure_boards(self, now: datetime) -> None:
+    async def _async_refresh_departure_boards(
+        self,
+        now: datetime,
+        departures: dict[str, list[dict[str, Any]]],
+    ) -> None:
         """Refresh one shared station board per distinct journey origin when due."""
         if self.feed_id == "buses":
             return
         fetch_board = getattr(self.client, "async_get_departure_board", None)
         if not callable(fetch_board):
             return
-        due = []
+        due: list[tuple[str, datetime]] = []
         for stop_id in sorted(self.origin_stop_ids):
             updated_at = self._departure_boards_updated_at.get(stop_id)
             retry_after = self._departure_boards_retry_after.get(stop_id)
@@ -243,18 +246,34 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 updated_at is None
                 or now - updated_at >= DEPARTURE_BOARD_REFRESH_INTERVAL
             ) and (retry_after is None or now >= retry_after):
-                due.append(stop_id)
+                query_times = []
+                for journey_id, journey in self.journeys.items():
+                    if journey.origin_stop_id != stop_id:
+                        continue
+                    for item in departures.get(journey_id, []):
+                        scheduled_value = item.get("scheduled")
+                        if isinstance(scheduled_value, str) and (
+                            scheduled := dt_util.parse_datetime(scheduled_value)
+                        ) is not None and scheduled >= now:
+                            query_times.append(scheduled)
+                query_at = min(query_times, default=now)
+                due.append((stop_id, query_at))
         await asyncio.gather(
-            *(self._async_refresh_departure_board(stop_id, now) for stop_id in due)
+            *(
+                self._async_refresh_departure_board(stop_id, now, query_at)
+                for stop_id, query_at in due
+            )
         )
 
-    async def _async_refresh_departure_board(self, stop_id: str, now: datetime) -> None:
+    async def _async_refresh_departure_board(
+        self, stop_id: str, now: datetime, query_at: datetime
+    ) -> None:
         """Fetch and parse one origin's platform assignments, keeping failures optional."""
         try:
             if self.schedule is None or stop_id not in self.schedule.stops:
                 return
             stop_name = self.schedule.stops[stop_id].name
-            payload = await self.client.async_get_departure_board(stop_name, now)
+            payload = await self.client.async_get_departure_board(stop_name, query_at)
             board = await self.hass.async_add_executor_job(
                 parse_departure_board, payload
             )
@@ -269,10 +288,12 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 for line, times in sorted(board_lines.items())
             ]
             _LOGGER.debug(
-                "Parsed %d live platform event(s) for %s origin stop %s: %s",
+                "Parsed %d live platform event(s) for %s origin stop %s "
+                "at %s: %s",
                 len(board),
                 self.feed_name,
                 stop_id,
+                query_at.isoformat(),
                 board_summary,
             )
         except (TfNSWApiError, ValueError, OSError) as err:
