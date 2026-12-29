@@ -148,6 +148,30 @@ def test_parse_stop_finder_uses_best_match_when_station_label_differs() -> None:
     assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
 
 
+def test_parse_stop_finder_resolves_best_platform_to_parent_stop() -> None:
+    """A best platform result resolves to its parent station for departure boards."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "platform-1",
+                    "name": "Platform 1",
+                    "type": "platform",
+                    "isBest": True,
+                    "parent": {
+                        "id": "10101229",
+                        "name": "Parramatta Station, Parramatta",
+                        "disassembledName": "Parramatta Station",
+                        "type": "stop",
+                    },
+                }
+            ]
+        }
+    ).encode()
+
+    assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
+
+
 def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None:
     """The closest matching board event updates a trip without guessing between platforms."""
     departures = [

@@ -115,10 +115,9 @@ async def test_client_requests_departure_board_with_station_and_local_time() -> 
     assert session.requests[0][0] == "http://mock/v1/tp/stop_finder"
     assert session.requests[0][1]["params"] == {
         "outputFormat": "rapidJSON",
-        "type_sf": "stop",
+        "odvSugMacro": "1",
         "name_sf": "Parramatta Station",
         "coordOutputFormat": "EPSG:4326",
-        "anyMaxSizeHitList": "10",
         "TfNSWSF": "true",
     }
     assert session.requests[1][0] == "http://mock/v1/tp/departure_mon"

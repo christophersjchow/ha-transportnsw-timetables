@@ -84,37 +84,52 @@ def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
     ):
         raise ValueError("TfNSW stop-finder response is missing locations")
 
-    stops = [
-        location
-        for location in document["locations"]
-        if isinstance(location, dict)
-        and location.get("type") == "stop"
-        and isinstance(location.get("id"), (str, int))
-        and str(location["id"]).strip()
-    ]
-    if not stops:
+    candidates: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+    for location in document["locations"]:
+        if not isinstance(location, dict):
+            continue
+        if location.get("type") == "stop":
+            stop = location
+        elif location.get("type") == "platform":
+            parent = location.get("parent")
+            if not isinstance(parent, dict) or parent.get("type") != "stop":
+                continue
+            stop = parent
+        else:
+            continue
+
+        stop_id = stop.get("id")
+        if isinstance(stop_id, (str, int)) and str(stop_id).strip():
+            candidates.append((location, stop, str(stop_id)))
+
+    if not candidates:
         return None
 
     query = _normalized_name(stop_name)
-    exact = [
-        location
-        for location in stops
+    exact_ids = {
+        stop_id
+        for _, stop, stop_id in candidates
         if any(
-            _normalized_name(location.get(key, "")) == query
+            _normalized_name(stop.get(key, "")) == query
             for key in ("name", "disassembledName")
-            if isinstance(location.get(key), str)
+            if isinstance(stop.get(key), str)
         )
-    ]
-    if len(exact) == 1:
-        return str(exact[0]["id"])
+    }
+    if len(exact_ids) == 1:
+        return exact_ids.pop()
 
-    best = [location for location in stops if location.get("isBest") is True]
-    if len(best) == 1:
-        return str(best[0]["id"])
-    if len(stops) == 1:
-        return str(stops[0]["id"])
+    best_ids = {
+        stop_id
+        for location, stop, stop_id in candidates
+        if location.get("isBest") is True or stop.get("isBest") is True
+    }
+    if len(best_ids) == 1:
+        return best_ids.pop()
+
+    stop_ids = {stop_id for _, _, stop_id in candidates}
+    if len(stop_ids) == 1:
+        return stop_ids.pop()
     return None
-
 
 def merge_platforms(
     departures: list[dict[str, Any]], board: list[BoardDeparture]

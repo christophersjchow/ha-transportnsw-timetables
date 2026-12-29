@@ -119,10 +119,9 @@ class TfNSWClient:
                 "/v1/tp/stop_finder",
                 params={
                     "outputFormat": "rapidJSON",
-                    "type_sf": "stop",
+                    "odvSugMacro": "1",
                     "name_sf": stop_name,
                     "coordOutputFormat": "EPSG:4326",
-                    "anyMaxSizeHitList": "10",
                     "TfNSWSF": "true",
                 },
                 accept="application/json",
