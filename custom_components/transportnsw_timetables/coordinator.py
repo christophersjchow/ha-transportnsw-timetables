@@ -203,13 +203,31 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             enriched = merge_platforms(
                 items, self._departure_boards.get(origin_stop_id, [])
             )
+            live_matches = sum(
+                1
+                for original, updated in zip(items, enriched, strict=True)
+                if updated.get("platform")
+                and updated.get("platform") != original.get("platform")
+            )
             _LOGGER.debug(
-                "Matched %d live platform(s) for %d departures on %s "
+                "Added %d live platform(s) to %d departures on %s "
                 "from origin stop %s",
-                sum(1 for item in enriched if item.get("platform")),
+                live_matches,
                 len(enriched),
                 self.feed_name,
                 origin_stop_id,
+            )
+            board = self._departure_boards.get(origin_stop_id, [])
+            _LOGGER.debug(
+                "Platform lookup for %s origin stop %s: board lines=%s; "
+                "upcoming trips=%s",
+                self.feed_name,
+                origin_stop_id,
+                sorted({event.line for event in board}),
+                [
+                    f"{item.get('line')}@{item.get('scheduled')}"
+                    for item in items[:5]
+                ],
             )
             departures[journey_id] = enriched
         return departures
@@ -244,15 +262,22 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             board = await self.hass.async_add_executor_job(
                 parse_departure_board, payload
             )
+            board_lines: dict[str, list[datetime]] = {}
+            for event in board:
+                board_lines.setdefault(event.line, []).append(event.scheduled)
+            board_summary = [
+                (
+                    f"{line} ({len(times)}; "
+                    f"{min(times).isoformat()}..{max(times).isoformat()})"
+                )
+                for line, times in sorted(board_lines.items())
+            ]
             _LOGGER.debug(
                 "Parsed %d live platform event(s) for %s origin stop %s: %s",
                 len(board),
                 self.feed_name,
                 stop_id,
-                [
-                    f"{event.line}@{event.scheduled.isoformat()}={event.platform}"
-                    for event in board[:5]
-                ],
+                board_summary,
             )
         except (TfNSWApiError, ValueError, OSError) as err:
             self._departure_boards.pop(stop_id, None)
