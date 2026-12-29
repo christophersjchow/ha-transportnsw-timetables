@@ -17,6 +17,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from google.protobuf.message import DecodeError
 
 from .const import MAX_DEPARTURES
+from .matching import (
+    JourneyMatch,
+    JourneyMatcher,
+)
 from .tfnsw_realtime import (
     CARRIAGE_PREDICTIVE_OCCUPANCY,
     FeedMessage,
@@ -453,6 +457,9 @@ class GtfsSchedule:
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
     missing_stop_ids: frozenset[str] = frozenset()
+    _matcher: JourneyMatcher | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_zip(cls, bundle: bytes, selected_stop_ids: set[str]) -> GtfsSchedule:
@@ -810,8 +817,6 @@ class GtfsSchedule:
                 raise
             raise GtfsArchiveError("The timetable archive is malformed") from err
 
-        for rows in stop_times.values():
-            rows.sort(key=lambda item: item.sequence)
         return cls(
             stops=stops,
             stop_options=sorted(
@@ -828,99 +833,32 @@ class GtfsSchedule:
             missing_stop_ids=frozenset(missing_stop_ids),
         )
 
-    def has_direct_journey(
+    def match(
         self, origin_stop_id: str, destination_stop_ids: str | tuple[str, ...]
-    ) -> bool:
-        """Check for a direct trip to any destination stop in the selected place."""
+    ) -> tuple[JourneyMatch, ...]:
+        """Compile and reuse the direct matches for this schedule revision."""
         destinations = (
             (destination_stop_ids,)
             if isinstance(destination_stop_ids, str)
             else destination_stop_ids
         )
-        for origin_time in self.stop_times.get(origin_stop_id, []):
-            trip = self.trips.get(origin_time.trip_id)
-            if trip is None or trip.route_id not in self.routes:
-                continue
-            if self._destination_time(origin_time, destinations) is not None:
-                return True
-        return False
+        if self._matcher is None:
+            self._matcher = JourneyMatcher(
+                self.trips,
+                self.stop_times,
+                self.trip_stop_times,
+                self.trips_by_block,
+            )
+        return self._matcher.match(origin_stop_id, destinations)
 
-    def _destination_time(
-        self, origin_time: StopTime, destination_stop_ids: tuple[str, ...]
-    ) -> tuple[Trip, StopTime] | None:
-        """Find the earliest destination stop on this trip or its block."""
-        trip = self.trips.get(origin_time.trip_id)
-        sequence_after = origin_time.sequence
-        visited: set[str] = set()
-        destination_times = sorted(
-            (
-                stop_time
-                for destination_stop_id in destination_stop_ids
-                for stop_time in self.stop_times.get(destination_stop_id, [])
-            ),
-            key=lambda stop_time: stop_time.sequence,
+    def has_direct_journey(
+        self, origin_stop_id: str, destination_stop_ids: str | tuple[str, ...]
+    ) -> bool:
+        """Check for a direct trip to any destination stop in the selected place."""
+        return any(
+            match.boarding_trip.route_id in self.routes
+            for match in self.match(origin_stop_id, destination_stop_ids)
         )
-
-        while trip is not None and trip.trip_id not in visited:
-            visited.add(trip.trip_id)
-            match = next(
-                (
-                    stop_time
-                    for stop_time in destination_times
-                    if stop_time.trip_id == trip.trip_id
-                    and stop_time.sequence > sequence_after
-                ),
-                None,
-            )
-            if match is not None:
-                return trip, match
-            if not trip.block_id:
-                return None
-
-            current_times = self.trip_stop_times.get(trip.trip_id, [])
-            if not current_times:
-                return None
-            terminal = current_times[-1]
-            terminal_station = terminal.station_id or terminal.stop_id
-            terminal_seconds = _gtfs_time_seconds(
-                terminal.arrival_time or terminal.departure_time
-            )
-            if terminal_seconds is None:
-                return None
-
-            next_trip: Trip | None = None
-            next_start_seconds: int | None = None
-            next_start_sequence = 0
-            for candidate in self.trips_by_block.get(
-                (trip.service_id, trip.block_id), []
-            ):
-                if candidate.trip_id in visited:
-                    continue
-                candidate_times = self.trip_stop_times.get(candidate.trip_id, [])
-                if not candidate_times:
-                    continue
-                first = candidate_times[0]
-                first_station = first.station_id or first.stop_id
-                first_seconds = _gtfs_time_seconds(
-                    first.departure_time or first.arrival_time
-                )
-                if (
-                    first_station != terminal_station
-                    or first_seconds is None
-                    or first_seconds < terminal_seconds
-                ):
-                    continue
-                if next_start_seconds is None or first_seconds < next_start_seconds:
-                    next_trip = candidate
-                    next_start_seconds = first_seconds
-                    next_start_sequence = first.sequence
-
-            if next_trip is None:
-                return None
-            trip = next_trip
-            sequence_after = next_start_sequence - 1
-
-        return None
 
     def journeys(
         self,
@@ -933,6 +871,15 @@ class GtfsSchedule:
         local_now = now.astimezone(self.timezone)
         results: dict[str, list[tuple[datetime, dict[str, Any]]]] = {
             journey_id: [] for journey_id in journeys
+        }
+        matches_by_journey = {
+            journey_id: (
+                self.match(journey.origin_stop_id, journey.all_destination_stop_ids)
+                if journey.origin_stop_id in self.stops
+                and journey.destination_stop_id in self.stops
+                else ()
+            )
+            for journey_id, journey in journeys.items()
         }
         service_days = (
             local_now.date() - timedelta(days=1),
@@ -947,16 +894,15 @@ class GtfsSchedule:
                 destination = self.stops.get(journey.destination_stop_id)
                 if origin is None or destination is None:
                     continue
-                for stop_time in self.stop_times.get(journey.origin_stop_id, []):
-                    trip = self.trips.get(stop_time.trip_id)
-                    if trip is None or trip.service_id not in active_services:
+                for match in matches_by_journey[journey_id]:
+                    stop_time = match.boarding_stop
+                    trip = match.boarding_trip
+                    if trip.service_id not in active_services:
                         continue
-                    destination_match = self._destination_time(
-                        stop_time, journey.all_destination_stop_ids
-                    )
-                    if destination_match is None or not stop_time.departure_time:
+                    if not stop_time.departure_time:
                         continue
-                    arrival_trip, next_stop = destination_match
+                    arrival_trip = match.arrival_trip
+                    next_stop = match.arrival_stop
                     scheduled = _service_time(
                         service_day, stop_time.departure_time, self.timezone
                     )
@@ -1121,17 +1067,6 @@ class GtfsSchedule:
             elif exception == 2:
                 active.discard(service_id)
         return active
-
-
-def _gtfs_time_seconds(value: str) -> int | None:
-    """Parse a GTFS service time into seconds after service-day midnight."""
-    try:
-        hours, minutes, seconds = (int(part) for part in value.split(":"))
-    except ValueError, TypeError:
-        return None
-    if hours < 0 or minutes not in range(60) or seconds not in range(60):
-        return None
-    return hours * 3600 + minutes * 60 + seconds
 
 
 def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:

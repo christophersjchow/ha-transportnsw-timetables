@@ -26,7 +26,6 @@ from custom_components.transportnsw_timetables.gtfs import (
     Stop,
     StopTime,
     Trip,
-    _gtfs_time_seconds,
     _occupancy,
     _route_mode,
     _service_time,
@@ -44,6 +43,7 @@ from custom_components.transportnsw_timetables.tfnsw_realtime import (
     TRIP_CANCELED,
 )
 from custom_components.transportnsw_timetables import tfnsw_realtime
+from custom_components.transportnsw_timetables.matching import gtfs_time_seconds
 from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
 
 
@@ -605,21 +605,32 @@ def test_destination_group_keeps_an_unqualified_stop_by_itself() -> None:
 
 def test_gtfs_time_seconds_rejects_malformed_or_out_of_range_values() -> None:
     """Block matching treats bad provider times as unavailable."""
-    assert _gtfs_time_seconds("bad time") is None
-    assert _gtfs_time_seconds("01:60:00") is None
-    assert _gtfs_time_seconds("-1:00:00") is None
+    assert gtfs_time_seconds("bad time") is None
+    assert gtfs_time_seconds("01:60:00") is None
+    assert gtfs_time_seconds("-1:00:00") is None
 
 
 def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
     """A trip qualifies only when it reaches the destination after the origin."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     assert schedule.has_direct_journey("EPP", "PAR") is True
-    schedule.stop_times["PAR"] = [
-        replace(stop_time, sequence=0) for stop_time in schedule.stop_times["PAR"]
+    reverse_schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    reverse_schedule.stop_times["PAR"] = [
+        replace(stop_time, sequence=0)
+        for stop_time in reverse_schedule.stop_times["PAR"]
     ]
+    reverse_schedule.trip_stop_times = {
+        trip_id: [
+            replace(stop_time, sequence=0)
+            if stop_time.station_id == "PAR"
+            else stop_time
+            for stop_time in rows
+        ]
+        for trip_id, rows in reverse_schedule.trip_stop_times.items()
+    }
 
-    assert schedule.has_direct_journey("EPP", "PAR") is False
-    actual = schedule.journeys(
+    assert reverse_schedule.has_direct_journey("EPP", "PAR") is False
+    actual = reverse_schedule.journeys(
         now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
     )
     assert actual["commute"] == []
