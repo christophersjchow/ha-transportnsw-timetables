@@ -144,6 +144,31 @@ async def test_client_requests_departure_board_with_station_and_local_time() -> 
     assert session.requests[2][1]["params"]["name_dm"] == "10101229"
 
 
+@pytest.mark.asyncio
+async def test_client_reports_unresolved_station_with_safe_candidates() -> None:
+    """An unresolved station error includes concise, credential-free candidates."""
+    session = _QueueSession(
+        [
+            _Response(
+                200,
+                b'{"locations":[{"id":"poi-1","name":"Parramatta","type":"poi"}]}',
+            )
+        ]
+    )
+    client = TfNSWClient(
+        session, "secret", FEEDS["sydneytrains"], base_url="http://mock/"
+    )
+
+    with pytest.raises(
+        TfNSWApiError,
+        match="results: poi id=poi-1 name=Parramatta",
+    ):
+        await client.async_get_departure_board(
+            "Parramatta Station",
+            datetime(2026, 12, 29, 13, 14, tzinfo=ZoneInfo("Australia/Sydney")),
+        )
+
+
 @pytest.mark.parametrize(
     ("feed_id", "schedule_path", "realtime_path", "vehicle_positions_path"),
     [

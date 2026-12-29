@@ -221,6 +221,59 @@ def test_summarize_stop_finder_reports_types_and_parent_stop() -> None:
     )
 
 
+def test_parse_stop_finder_rejects_invalid_and_unusable_responses() -> None:
+    """Malformed responses and ambiguous or unsupported matches are not guessed."""
+    with pytest.raises(ValueError, match="not valid JSON"):
+        parse_stop_finder(b"{", "Parramatta Station")
+    with pytest.raises(ValueError, match="missing locations"):
+        parse_stop_finder(b"[]", "Parramatta Station")
+
+    unusable = json.dumps(
+        {
+            "locations": [
+                None,
+                {"id": "place", "name": "Parramatta", "type": "poi"},
+                {
+                    "id": "platform-1",
+                    "name": "Platform 1",
+                    "type": "platform",
+                    "parent": {"id": "locality-1", "type": "locality"},
+                },
+                {"id": " ", "name": "Parramatta", "type": "stop"},
+            ]
+        }
+    ).encode()
+    assert parse_stop_finder(unusable, "Parramatta Station") is None
+
+    ambiguous = json.dumps(
+        {
+            "locations": [
+                {"id": "one", "name": "Parramatta West", "type": "stop"},
+                {"id": "two", "name": "Parramatta East", "type": "stop"},
+            ]
+        }
+    ).encode()
+    assert parse_stop_finder(ambiguous, "Parramatta Station") is None
+
+
+def test_summarize_stop_finder_handles_invalid_and_empty_results() -> None:
+    """Diagnostic formatting stays bounded and handles sparse result records."""
+    assert summarize_stop_finder(b"{") == "invalid JSON"
+    assert summarize_stop_finder(b"[]") == "no locations list"
+    assert summarize_stop_finder(b'{"locations": []}') == "empty locations"
+
+    payload = json.dumps(
+        {
+            "locations": [
+                None,
+                {"type": {}, "id": None, "name": None, "parent": "unknown"},
+                {"type": "stop", "id": "next", "name": "Ignored after limit"},
+            ]
+        }
+    ).encode()
+    assert summarize_stop_finder(payload, limit=1) == "? id=? name=?"
+
+
 def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None:
     """The closest matching board event updates a trip without guessing between platforms."""
     departures = [
