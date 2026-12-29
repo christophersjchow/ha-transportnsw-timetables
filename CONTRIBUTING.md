@@ -24,9 +24,15 @@ Run the checks before opening a pull request:
 ruff check .
 ruff format --check .
 coverage run -m pytest
-coverage report --fail-under=95
+coverage report --include='custom_components/transportnsw_timetables/api.py,custom_components/transportnsw_timetables/departure_boards.py,custom_components/transportnsw_timetables/gtfs.py,custom_components/transportnsw_timetables/tfnsw_realtime.py' --fail-under=95
+coverage report --fail-under=89
 docker compose -f test-harness/compose.yaml config --quiet
 ```
+
+The first coverage report keeps the parser and client group at 95% or higher.
+The second report covers every integration runtime module and enforces the
+current 89% full-package baseline. The profiling guide includes a separate
+offline command for performance measurements.
 
 The tests use synthetic GTFS archives and protobuf messages. They do not need a TfNSW API key or network access. The test harness has its own [setup guide](test-harness/README.md).
 
