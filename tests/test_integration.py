@@ -545,9 +545,7 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
     bus_departures = bus_sensor.attributes["departures"]
     assert {item["line"] for item in bus_departures} >= {"550", "625"}
     assert {
-        item["origin"]
-        for item in bus_departures
-        if item["line"] in {"550", "625"}
+        item["origin"] for item in bus_departures if item["line"] in {"550", "625"}
     } == {"Pennant Hills Rd opp Cumberland High School"}
     assert await hass.config_entries.async_unload(entry.entry_id)
 

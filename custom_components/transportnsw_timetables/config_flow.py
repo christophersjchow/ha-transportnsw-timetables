@@ -524,9 +524,9 @@ class _JourneyFlowMixin:
                     step_id="destination_select",
                     data_schema=vol.Schema(
                         {
-                            vol.Required(CONF_DESTINATION_STOP_ID): _destination_selector(
-                                candidates
-                            )
+                            vol.Required(
+                                CONF_DESTINATION_STOP_ID
+                            ): _destination_selector(candidates)
                         }
                     ),
                     errors={"base": "invalid_destination"},
@@ -684,9 +684,7 @@ class _JourneyFlowMixin:
         }
         return title, data, unique_id
 
-    async def _async_finish_journey(
-        self, destination: DestinationStopGroup
-    ) -> Any:
+    async def _async_finish_journey(self, destination: DestinationStopGroup) -> Any:
         """Finish the account or subentry after validating the selected route."""
         raise NotImplementedError
 
@@ -772,9 +770,7 @@ class TransportNSWConfigFlow(
             errors=errors,
         )
 
-    async def _async_finish_journey(
-        self, destination: DestinationStopGroup
-    ) -> Any:
+    async def _async_finish_journey(self, destination: DestinationStopGroup) -> Any:
         """Create an account entry containing its initial journey subentry."""
         api_key = self._api_key_value
         if api_key is None:
@@ -862,9 +858,7 @@ class TransportNSWJourneySubentryFlow(
             step_id="reconfigure", data_schema=schema, errors=errors
         )
 
-    async def _async_finish_journey(
-        self, destination: DestinationStopGroup
-    ) -> Any:
+    async def _async_finish_journey(self, destination: DestinationStopGroup) -> Any:
         """Create or update the selected journey subentry."""
         entry = self._get_entry()
         title, journey_data, journey_unique_id = self._journey_data(destination)

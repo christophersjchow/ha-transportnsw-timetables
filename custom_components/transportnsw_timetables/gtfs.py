@@ -300,9 +300,7 @@ def group_destination_stops(
         results.append(
             DestinationStopGroup(
                 stop_id=(
-                    key[1]
-                    if key[0] == "parent" and key[1] in stop_ids
-                    else stop_ids[0]
+                    key[1] if key[0] == "parent" and key[1] in stop_ids else stop_ids[0]
                 ),
                 name=group_name,
                 stop_ids=stop_ids,
