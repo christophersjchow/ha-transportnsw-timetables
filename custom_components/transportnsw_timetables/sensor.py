@@ -50,7 +50,7 @@ class TransportNSWJourneySensor(
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_has_entity_name = True
-    _unrecorded_attributes = frozenset({"departures"})
+    _unrecorded_attributes = frozenset({"departures", "unavailable_stop_ids"})
 
     def __init__(
         self, coordinator: TransportNSWCoordinator, subentry: ConfigSubentry
@@ -89,24 +89,33 @@ class TransportNSWJourneySensor(
         """Return the direct-journey departures-card attributes."""
         if self.coordinator.schedule is None:
             return {}
+        schedule = self.coordinator.schedule
         origin_id = self._subentry.data["origin_stop_id"]
         destination_id = self._subentry.data["destination_stop_id"]
-        origin = self.coordinator.schedule.stops[origin_id]
-        destination = self.coordinator.schedule.stops[destination_id]
-        destination_name = self._subentry.data.get(
-            CONF_DESTINATION_NAME, destination.name
-        )
+        origin = schedule.stops.get(origin_id)
+        destination = schedule.stops.get(destination_id)
         destination_ids = self._subentry.data.get(
             CONF_DESTINATION_STOP_IDS, [destination_id]
         )
         if not isinstance(destination_ids, (list, tuple)):
             destination_ids = [destination_id]
+        destination_name = self._subentry.data.get(CONF_DESTINATION_NAME) or (
+            destination.name if destination else destination_id
+        )
+        unavailable_stop_ids = []
+        if origin is None:
+            unavailable_stop_ids.append(origin_id)
+        if not any(stop_id in schedule.stops for stop_id in destination_ids):
+            unavailable_stop_ids.extend(
+                sorted(set(destination_ids).intersection(schedule.missing_stop_ids))
+            )
         title = self._subentry.title
         journey_name = self._subentry.data.get(CONF_JOURNEY_NAME, "").strip()
+        origin_name = origin.name if origin else origin_id
         attributes = {
             "departures_version": DEPARTURES_VERSION,
-            "stop_name": journey_name or f"{origin.name} → {destination_name}",
-            "stop_id": origin.stop_id,
+            "stop_name": journey_name or f"{origin_name} → {destination_name}",
+            "stop_id": origin.stop_id if origin else origin_id,
             "origin_stop_id": origin_id,
             "destination_stop_id": destination_id,
             "destination_stop_ids": list(destination_ids),
@@ -116,7 +125,9 @@ class TransportNSWJourneySensor(
             "journey_name": title,
             "departures": self._departures,
         }
-        if origin.code:
+        if unavailable_stop_ids:
+            attributes["unavailable_stop_ids"] = unavailable_stop_ids
+        if origin and origin.code:
             attributes["stop_code"] = origin.code
         return attributes
 

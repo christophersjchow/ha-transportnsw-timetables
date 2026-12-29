@@ -6,9 +6,11 @@ import csv
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from pathlib import PurePosixPath
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -117,17 +119,136 @@ class RealtimeTrip:
     stops: dict[str, RealtimeStopUpdate] = field(default_factory=dict)
 
 
-def _rows(archive: zipfile.ZipFile, filename: str) -> Iterator[dict[str, str]]:
-    """Stream a GTFS CSV file from a bundle, tolerating a top-level folder."""
-    member = next(
-        (name for name in archive.namelist() if name.rsplit("/", 1)[-1] == filename),
-        None,
-    )
+class GtfsArchiveError(ValueError):
+    """A GTFS archive is incomplete or internally inconsistent."""
+
+
+_GTFS_HEADERS: dict[str, tuple[str, ...]] = {
+    "stops.txt": ("stop_id", "stop_name"),
+    "routes.txt": ("route_id", "route_type"),
+    "trips.txt": ("route_id", "service_id", "trip_id"),
+    "stop_times.txt": ("trip_id", "stop_id", "stop_sequence"),
+    "calendar.txt": (
+        "service_id",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "start_date",
+        "end_date",
+    ),
+    "calendar_dates.txt": ("service_id", "date", "exception_type"),
+}
+
+
+def _table_member(archive: zipfile.ZipFile, filename: str) -> str | None:
+    """Find one table by basename and reject ambiguous duplicate members."""
+    matches = [
+        info.filename
+        for info in archive.infolist()
+        if not info.is_dir() and PurePosixPath(info.filename).name == filename
+    ]
+    if len(matches) > 1:
+        raise GtfsArchiveError(f"The timetable archive contains duplicate {filename}")
+    return matches[0] if matches else None
+
+
+def _rows(
+    archive: zipfile.ZipFile,
+    filename: str,
+    *,
+    required: bool = False,
+    headers: tuple[str, ...] = (),
+) -> Iterator[dict[str, str]]:
+    """Stream a GTFS CSV file, checking its header and unambiguous member."""
+    member = _table_member(archive, filename)
     if member is None:
+        if required:
+            raise GtfsArchiveError(f"The timetable archive is missing {filename}")
         return
     with archive.open(member) as raw:
         text = io.TextIOWrapper(raw, encoding="utf-8-sig", newline="")
-        yield from csv.DictReader(text)
+        reader = csv.DictReader(text)
+        fieldnames = reader.fieldnames
+        if not fieldnames:
+            raise GtfsArchiveError(f"The timetable archive has no header in {filename}")
+        if len(fieldnames) != len(set(fieldnames)):
+            raise GtfsArchiveError(
+                f"The timetable archive has duplicate headers in {filename}"
+            )
+        missing = set(headers).difference(fieldnames)
+        if missing:
+            raise GtfsArchiveError(
+                f"The timetable archive is missing required {filename} columns"
+            )
+        if filename == "stop_times.txt" and not {
+            "arrival_time",
+            "departure_time",
+        }.intersection(fieldnames):
+            raise GtfsArchiveError(
+                "The timetable archive is missing stop_times.txt time columns"
+            )
+        yield from reader
+
+
+def _read_stops(
+    archive: zipfile.ZipFile,
+    *,
+    required_stop_ids: set[str] | None = None,
+) -> list[Stop]:
+    """Read usable stops, rejecting malformed rows only when they are selected."""
+    stops: list[Stop] = []
+    seen: set[str] = set()
+    for row in _rows(
+        archive,
+        "stops.txt",
+        required=True,
+        headers=_GTFS_HEADERS["stops.txt"],
+    ):
+        stop_id = _cell(row, "stop_id")
+        if stop_id and stop_id in seen:
+            raise GtfsArchiveError("The timetable archive has duplicate stop IDs")
+        if stop_id:
+            seen.add(stop_id)
+        stop = _stop(row)
+        if stop is None:
+            if required_stop_ids is not None and stop_id in required_stop_ids:
+                raise GtfsArchiveError(
+                    "The timetable archive has an unusable selected stop"
+                )
+            continue
+        stops.append(stop)
+    return stops
+
+
+def _validated_stop_time_values(row: Mapping[str, str | None]) -> tuple[int, str, str]:
+    """Validate the identifiers, sequence, and times used by a stop-time row."""
+    trip_id = _cell(row, "trip_id")
+    stop_id = _cell(row, "stop_id")
+    sequence_value = _cell(row, "stop_sequence")
+    try:
+        sequence = int(sequence_value)
+    except ValueError as err:
+        raise GtfsArchiveError(
+            "The timetable archive has an invalid stop sequence"
+        ) from err
+    if not trip_id or not stop_id or sequence < 0:
+        raise GtfsArchiveError("The timetable archive has an unusable stop-time row")
+
+    arrival_time = _cell(row, "arrival_time")
+    departure_time = _cell(row, "departure_time")
+    if not arrival_time and not departure_time:
+        raise GtfsArchiveError("The timetable archive has a stop time without a time")
+    for value in (arrival_time, departure_time):
+        if value and (
+            not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", value)
+            or _gtfs_time_seconds(value) is None
+        ):
+            raise GtfsArchiveError("The timetable archive has an invalid GTFS time")
+    return sequence, arrival_time, departure_time
 
 
 def _cell(row: Mapping[str, str | None], name: str) -> str:
@@ -206,12 +327,15 @@ def available_stops(bundle: bytes) -> list[Stop]:
     """Return selectable station rows, preferring station parents to platforms."""
     try:
         with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
-            all_stops = [
-                stop
-                for row in _rows(archive, "stops.txt")
-                if (stop := _stop(row)) is not None
-            ]
-    except (zipfile.BadZipFile, csv.Error, UnicodeDecodeError) as err:
+            all_stops = _read_stops(archive)
+    except (
+        zipfile.BadZipFile,
+        csv.Error,
+        UnicodeDecodeError,
+        OSError,
+        EOFError,
+        zlib.error,
+    ) as err:
         raise ValueError("The timetable archive is malformed") from err
     stations = [
         stop
@@ -323,6 +447,7 @@ class GtfsSchedule:
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
+    missing_stop_ids: frozenset[str] = frozenset()
 
     @classmethod
     def from_zip(cls, bundle: bytes, selected_stop_ids: set[str]) -> GtfsSchedule:
@@ -331,12 +456,19 @@ class GtfsSchedule:
             raise ValueError("At least one station must be selected")
         try:
             with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                calendar_member = _table_member(archive, "calendar.txt")
+                calendar_dates_member = _table_member(archive, "calendar_dates.txt")
+                if calendar_member is None and calendar_dates_member is None:
+                    raise GtfsArchiveError(
+                        "The timetable archive has no supported calendar table"
+                    )
                 feed_timezone = _feed_timezone(archive)
-                all_stops = [
-                    stop
-                    for row in _rows(archive, "stops.txt")
-                    if (stop := _stop(row)) is not None
-                ]
+                all_stops = _read_stops(
+                    archive,
+                    required_stop_ids=selected_stop_ids,
+                )
+                if not all_stops:
+                    raise GtfsArchiveError("The timetable archive has no usable stops")
                 stop_lookup = {stop.stop_id: stop for stop in all_stops}
                 options = [
                     stop
@@ -348,10 +480,9 @@ class GtfsSchedule:
                     for stop in options
                     if stop.stop_id in selected_stop_ids
                 }
-                if len(stops) != len(selected_stop_ids):
-                    raise ValueError(
-                        "One or more selected station IDs are not in the feed"
-                    )
+                # Grouped destinations can legitimately include child platform
+                # IDs that are not selectable station rows themselves.
+                missing_stop_ids = selected_stop_ids.difference(stop_lookup)
 
                 # TfNSW train platforms are child stops of a selectable parent
                 # station. Keep the station ID on every parsed stop time so we
@@ -362,32 +493,69 @@ class GtfsSchedule:
                 }
 
                 endpoint_trip_ids: set[str] = set()
-                for row in _rows(archive, "stop_times.txt"):
+                stop_time_row_count = 0
+                for row in _rows(
+                    archive,
+                    "stop_times.txt",
+                    required=True,
+                    headers=_GTFS_HEADERS["stop_times.txt"],
+                ):
+                    stop_time_row_count += 1
                     source_stop_id = _cell(row, "stop_id")
                     station_id = stop_to_station.get(source_stop_id)
                     trip_id = _cell(row, "trip_id")
-                    if station_id not in selected_stop_ids or not trip_id:
+                    if station_id not in selected_stop_ids:
                         continue
-                    if source_stop_id not in stop_lookup:
-                        continue
+                    if source_stop_id not in stop_lookup or not trip_id:
+                        raise GtfsArchiveError(
+                            "The timetable archive has an incomplete selected stop time"
+                        )
+                    _validated_stop_time_values(row)
                     endpoint_trip_ids.add(trip_id)
+                if not stop_time_row_count:
+                    raise GtfsArchiveError(
+                        "The timetable archive has no stop-time rows"
+                    )
 
                 endpoint_blocks: set[tuple[str, str]] = set()
                 endpoint_trips: dict[str, Trip] = {}
-                for row in _rows(archive, "trips.txt"):
+                trip_row_count = 0
+                for row in _rows(
+                    archive,
+                    "trips.txt",
+                    required=True,
+                    headers=_GTFS_HEADERS["trips.txt"],
+                ):
+                    trip_row_count += 1
                     trip_id = _cell(row, "trip_id")
                     if trip_id not in endpoint_trip_ids:
                         continue
+                    route_id = _cell(row, "route_id")
+                    service_id = _cell(row, "service_id")
+                    if not route_id or not service_id:
+                        raise GtfsArchiveError(
+                            "The timetable archive has an incomplete selected trip"
+                        )
+                    if trip_id in endpoint_trips:
+                        raise GtfsArchiveError(
+                            "The timetable archive has duplicate selected trip IDs"
+                        )
                     trip = Trip(
                         trip_id=trip_id,
-                        route_id=_cell(row, "route_id"),
-                        service_id=_cell(row, "service_id"),
+                        route_id=route_id,
+                        service_id=service_id,
                         headsign=_cell(row, "trip_headsign"),
                         block_id=_cell(row, "block_id"),
                     )
                     endpoint_trips[trip_id] = trip
                     if trip.block_id:
                         endpoint_blocks.add((trip.service_id, trip.block_id))
+                if not trip_row_count:
+                    raise GtfsArchiveError("The timetable archive has no trip rows")
+                if endpoint_trip_ids.difference(endpoint_trips):
+                    raise GtfsArchiveError(
+                        "The timetable archive has stop times for missing trips"
+                    )
 
                 # Some Sydney Trains services are represented as sequential
                 # GTFS trips. A shared service_id + block_id marks the vehicle
@@ -395,7 +563,12 @@ class GtfsSchedule:
                 trips: dict[str, Trip] = {}
                 route_ids: set[str] = set()
                 service_ids: set[str] = set()
-                for row in _rows(archive, "trips.txt"):
+                for row in _rows(
+                    archive,
+                    "trips.txt",
+                    required=True,
+                    headers=_GTFS_HEADERS["trips.txt"],
+                ):
                     trip_id = _cell(row, "trip_id")
                     service_id = _cell(row, "service_id")
                     block_id = _cell(row, "block_id")
@@ -403,13 +576,22 @@ class GtfsSchedule:
                         not block_id or (service_id, block_id) not in endpoint_blocks
                     ):
                         continue
+                    route_id = _cell(row, "route_id")
+                    if not trip_id or not route_id or not service_id:
+                        raise GtfsArchiveError(
+                            "The timetable archive has an incomplete referenced trip"
+                        )
                     trip = endpoint_trips.get(trip_id) or Trip(
                         trip_id=trip_id,
-                        route_id=_cell(row, "route_id"),
+                        route_id=route_id,
                         service_id=service_id,
                         headsign=_cell(row, "trip_headsign"),
                         block_id=block_id,
                     )
+                    if trip_id in trips:
+                        raise GtfsArchiveError(
+                            "The timetable archive has duplicate referenced trip IDs"
+                        )
                     trips[trip_id] = trip
                     route_ids.add(trip.route_id)
                     service_ids.add(trip.service_id)
@@ -421,26 +603,36 @@ class GtfsSchedule:
                 trip_stop_times: dict[str, list[StopTime]] = {
                     trip_id: [] for trip_id in relevant_trip_ids
                 }
-                for row in _rows(archive, "stop_times.txt"):
+                for row in _rows(
+                    archive,
+                    "stop_times.txt",
+                    required=True,
+                    headers=_GTFS_HEADERS["stop_times.txt"],
+                ):
                     trip_id = _cell(row, "trip_id")
                     if trip_id not in relevant_trip_ids:
                         continue
+                    sequence, arrival_time, departure_time = (
+                        _validated_stop_time_values(row)
+                    )
                     source_stop_id = _cell(row, "stop_id")
                     source_stop = stop_lookup.get(source_stop_id)
                     station_id = stop_to_station.get(source_stop_id)
-                    if source_stop is None or station_id is None:
+                    if source_stop_id in missing_stop_ids:
+                        # A timetable can briefly retain rows for a retired
+                        # selected stop. Keep the rest of that trip usable.
                         continue
+                    if source_stop is None or station_id is None:
+                        raise GtfsArchiveError(
+                            "The timetable archive has a stop time for a missing stop"
+                        )
                     stop_time = StopTime(
                         trip_id=trip_id,
                         stop_id=source_stop_id,
-                        departure_time=(
-                            _cell(row, "departure_time") or _cell(row, "arrival_time")
-                        ),
-                        sequence=int(_cell(row, "stop_sequence") or 0),
+                        departure_time=departure_time or arrival_time,
+                        sequence=sequence,
                         platform=source_stop.platform,
-                        arrival_time=(
-                            _cell(row, "arrival_time") or _cell(row, "departure_time")
-                        ),
+                        arrival_time=arrival_time or departure_time,
                         station_id=station_id,
                     )
                     trip_stop_times[trip_id].append(stop_time)
@@ -460,41 +652,113 @@ class GtfsSchedule:
                             (trip.service_id, trip.block_id), []
                         ).append(trip)
 
-                routes = {}
-                for row in _rows(archive, "routes.txt"):
-                    route_id = row.get("route_id", "")
+                routes: dict[str, Route] = {}
+                route_row_count = 0
+                for row in _rows(
+                    archive,
+                    "routes.txt",
+                    required=True,
+                    headers=_GTFS_HEADERS["routes.txt"],
+                ):
+                    route_row_count += 1
+                    route_id = _cell(row, "route_id")
                     if route_id not in route_ids:
                         continue
+                    if not route_id or route_id in routes:
+                        raise GtfsArchiveError(
+                            "The timetable archive has a missing or duplicate selected route"
+                        )
                     raw_color = _cell(row, "route_color")
+                    raw_route_type = _cell(row, "route_type")
+                    try:
+                        route_type = int(raw_route_type)
+                    except ValueError:
+                        # TfNSW occasionally publishes a blank extension value.
+                        # Use an unsupported sentinel so the mode remains "other".
+                        route_type = -1
                     routes[route_id] = Route(
                         route_id=route_id,
                         short_name=_cell(row, "route_short_name"),
                         long_name=_cell(row, "route_long_name"),
-                        route_type=int(row.get("route_type", "3") or 3),
+                        route_type=route_type,
                         color=f"#{raw_color}" if raw_color else "",
+                    )
+                if not route_row_count:
+                    raise GtfsArchiveError("The timetable archive has no route rows")
+                if route_ids.difference(routes):
+                    raise GtfsArchiveError(
+                        "The timetable archive has selected trips for missing routes"
                     )
 
                 calendar = {}
-                for row in _rows(archive, "calendar.txt"):
+                calendar_row_count = 0
+                for row in _rows(
+                    archive,
+                    "calendar.txt",
+                    required=calendar_member is not None,
+                    headers=_GTFS_HEADERS["calendar.txt"],
+                ):
+                    calendar_row_count += 1
+                    service_id = _cell(row, "service_id")
+                    if service_id not in service_ids:
+                        continue
                     service = _calendar_row(row)
-                    if service and service["service_id"] in service_ids:
-                        calendar[service["service_id"]] = service
+                    if service is None:
+                        raise GtfsArchiveError(
+                            "The timetable archive has an invalid referenced calendar row"
+                        )
+                    if service_id in calendar:
+                        raise GtfsArchiveError(
+                            "The timetable archive has duplicate calendar service IDs"
+                        )
+                    calendar[service_id] = service
                 calendar_dates: dict[date, dict[str, int]] = {}
-                for row in _rows(archive, "calendar_dates.txt"):
+                calendar_dates_row_count = 0
+                for row in _rows(
+                    archive,
+                    "calendar_dates.txt",
+                    required=calendar_dates_member is not None,
+                    headers=_GTFS_HEADERS["calendar_dates.txt"],
+                ):
+                    calendar_dates_row_count += 1
                     service_id = _cell(row, "service_id")
                     if service_id not in service_ids:
                         continue
                     try:
+                        if not service_id:
+                            raise ValueError("Missing service ID")
                         exception_date = datetime.strptime(
                             _cell(row, "date"), "%Y%m%d"
                         ).date()
                         exception_type = int(_cell(row, "exception_type"))
                     except ValueError:
-                        continue
-                    if exception_type in {1, 2}:
-                        calendar_dates.setdefault(exception_date, {})[service_id] = (
-                            exception_type
+                        raise GtfsArchiveError(
+                            "The timetable archive has an invalid calendar exception"
                         )
+                    if exception_type not in {1, 2}:
+                        raise GtfsArchiveError(
+                            "The timetable archive has an invalid calendar exception type"
+                        )
+                    day_exceptions = calendar_dates.setdefault(exception_date, {})
+                    if service_id in day_exceptions:
+                        raise GtfsArchiveError(
+                            "The timetable archive has duplicate calendar exceptions"
+                        )
+                    day_exceptions[service_id] = exception_type
+                if not calendar_row_count and not calendar_dates_row_count:
+                    raise GtfsArchiveError(
+                        "The timetable archive has no usable calendar rows"
+                    )
+                if service_ids.difference(calendar).difference(
+                    {
+                        service_id
+                        for exceptions in calendar_dates.values()
+                        for service_id in exceptions
+                    }
+                ):
+                    raise GtfsArchiveError(
+                        "The timetable archive has trips without a calendar definition"
+                    )
         except (
             zipfile.BadZipFile,
             csv.Error,
@@ -502,12 +766,14 @@ class GtfsSchedule:
             KeyError,
             TypeError,
             ValueError,
+            OSError,
+            EOFError,
+            RuntimeError,
+            zlib.error,
         ) as err:
-            if isinstance(err, ValueError) and str(err).startswith(
-                "One or more selected"
-            ):
+            if isinstance(err, GtfsArchiveError):
                 raise
-            raise ValueError("The timetable archive is malformed") from err
+            raise GtfsArchiveError("The timetable archive is malformed") from err
 
         for rows in stop_times.values():
             rows.sort(key=lambda item: item.sequence)
@@ -524,6 +790,7 @@ class GtfsSchedule:
             calendar=calendar,
             calendar_dates=calendar_dates,
             timezone=feed_timezone,
+            missing_stop_ids=frozenset(missing_stop_ids),
         )
 
     def has_direct_journey(
