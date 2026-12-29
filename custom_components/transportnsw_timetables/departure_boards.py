@@ -136,11 +136,10 @@ def summarize_stop_finder(payload: bytes, limit: int = 5) -> str:
     """Summarize public Stop Finder candidates without exposing response details."""
     try:
         document = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except UnicodeDecodeError, json.JSONDecodeError:
         return "invalid JSON"
-    if (
-        not isinstance(document, dict)
-        or not isinstance(document.get("locations"), list)
+    if not isinstance(document, dict) or not isinstance(
+        document.get("locations"), list
     ):
         return "no locations list"
 
@@ -150,9 +149,7 @@ def summarize_stop_finder(payload: bytes, limit: int = 5) -> str:
             continue
         location_type = _summary_value(location.get("type"))
         location_id = _summary_value(location.get("id"))
-        name = _summary_value(
-            location.get("disassembledName") or location.get("name")
-        )
+        name = _summary_value(location.get("disassembledName") or location.get("name"))
         summary = f"{location_type} id={location_id} name={name}"
         parent = location.get("parent")
         if isinstance(parent, dict):
