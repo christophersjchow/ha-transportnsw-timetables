@@ -115,6 +115,22 @@ def test_parse_departure_board_strips_platform_prefix_from_property() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("api_platform", "expected"),
+    [("PTA3", "3"), ("EPG6", "6")],
+)
+def test_parse_departure_board_strips_station_prefix_from_platform_code(
+    api_platform: str, expected: str
+) -> None:
+    """TfNSW platform IDs include a station code before the rider-facing number."""
+    event = _event("T1", "2026-12-29T13:14:00+11:00", api_platform)
+
+    assert (
+        parse_departure_board(json.dumps({"stopEvents": [event]}).encode())[0].platform
+        == expected
+    )
+
+
 def test_parse_departure_board_rejects_invalid_json_or_shape() -> None:
     """Malformed API responses fail as provider-data errors."""
     with pytest.raises(ValueError, match="not valid JSON"):

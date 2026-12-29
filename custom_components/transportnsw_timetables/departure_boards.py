@@ -15,6 +15,7 @@ _SYDNEY = ZoneInfo("Australia/Sydney")
 _ROUTE_CODE = re.compile(r"^\s*([A-Za-z]{1,3}\s*\d{1,4}|\d{1,4})(?:\b|$)")
 _MAX_MATCH_DIFFERENCE = timedelta(seconds=90)
 _PLATFORM_SUFFIX = re.compile(r"(?:platform|track)\s+(.+)$", re.IGNORECASE)
+_STATION_PLATFORM_CODE = re.compile(r"^[A-Z]{3,4}(\\d+[A-Z]?)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -254,19 +255,27 @@ def _normalized_name(value: str) -> str:
 
 
 def _platform(location: dict[str, Any]) -> str:
-    """Read the explicit platform property or the board's displayed location."""
+    """Read a human-readable platform number from the board location."""
     properties = location.get("properties")
     if isinstance(properties, dict):
         platform = properties.get("platform")
         if isinstance(platform, (str, int)) and str(platform).strip():
-            value = str(platform).strip()
-            suffix = _PLATFORM_SUFFIX.search(value)
-            return suffix.group(1).strip() if suffix else value
+            return _normalize_platform(str(platform))
 
     for key in ("disassembledName", "name"):
         label = location.get(key)
         if isinstance(label, str):
             suffix = _PLATFORM_SUFFIX.search(label.strip())
             if suffix:
-                return suffix.group(1).strip()
+                return _normalize_platform(suffix.group(1))
     return ""
+
+
+def _normalize_platform(value: str) -> str:
+    """Remove display labels and TfNSW's station prefix from platform codes."""
+    text = value.strip()
+    suffix = _PLATFORM_SUFFIX.search(text)
+    if suffix:
+        text = suffix.group(1).strip()
+    code = _STATION_PLATFORM_CODE.fullmatch(text)
+    return code.group(1) if code else text
