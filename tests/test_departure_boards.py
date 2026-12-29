@@ -1,4 +1,3 @@
-/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Tests for TfNSW station-board platform data."""
 
 from __future__ import annotations

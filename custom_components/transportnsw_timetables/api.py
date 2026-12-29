@@ -1,4 +1,3 @@
-/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Small asynchronous client for TfNSW GTFS feeds."""
 
 from __future__ import annotations

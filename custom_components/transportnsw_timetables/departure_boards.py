@@ -1,4 +1,3 @@
-/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Parse TfNSW Departure API platform data and match it to timetable trips."""
 
 from __future__ import annotations
