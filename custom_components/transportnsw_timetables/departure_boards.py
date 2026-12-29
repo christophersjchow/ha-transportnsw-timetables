@@ -131,6 +131,7 @@ def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
         return stop_ids.pop()
     return None
 
+
 def merge_platforms(
     departures: list[dict[str, Any]], board: list[BoardDeparture]
 ) -> list[dict[str, Any]]:
