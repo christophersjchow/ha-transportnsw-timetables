@@ -24,6 +24,7 @@ from custom_components.transportnsw_timetables.gtfs import (
     Stop,
     StopTime,
     Trip,
+    _gtfs_time_seconds,
     _occupancy,
     _route_mode,
     _service_time,
@@ -464,6 +465,35 @@ def test_destination_groups_use_gtfs_parent_station_relationships() -> None:
     assert group_destination_stops(stops, {"PAR1"}) == [
         DestinationStopGroup("PAR", "Parramatta Station", ("PAR", "PAR1"))
     ]
+
+
+def test_destination_groups_handle_missing_parent_and_unmatched_search() -> None:
+    """Separate GTFS platform IDs still group when the parent row is missing."""
+    stops = [
+        Stop("TWN2", "Town Hall Station Platform 2", "", "2", "TWN", "0"),
+        Stop("TWN1", "Town Hall Station Platform 1", "", "1", "TWN", "0"),
+    ]
+
+    assert group_destination_stops(stops, {"TWN2"}) == [
+        DestinationStopGroup("TWN1", "Town Hall Station", ("TWN1", "TWN2"))
+    ]
+    assert group_destination_stops(stops, {"missing"}) == []
+
+
+def test_destination_group_keeps_an_unqualified_stop_by_itself() -> None:
+    """A stop with no parent or location suffix is not merged by name guesswork."""
+    stop = Stop("TWN", "Town Hall Station", "", "", "", "1")
+
+    assert group_destination_stops([stop]) == [
+        DestinationStopGroup("TWN", "Town Hall Station", ("TWN",))
+    ]
+
+
+def test_gtfs_time_seconds_rejects_malformed_or_out_of_range_values() -> None:
+    """Block matching treats bad provider times as unavailable."""
+    assert _gtfs_time_seconds("bad time") is None
+    assert _gtfs_time_seconds("01:60:00") is None
+    assert _gtfs_time_seconds("-1:00:00") is None
 
 
 def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
