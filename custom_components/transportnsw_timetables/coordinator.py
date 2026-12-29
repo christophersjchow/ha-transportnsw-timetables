@@ -210,8 +210,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 and updated.get("platform") != original.get("platform")
             )
             _LOGGER.debug(
-                "Added %d live platform(s) to %d departures on %s "
-                "from origin stop %s",
+                "Added %d live platform(s) to %d departures on %s from origin stop %s",
                 live_matches,
                 len(enriched),
                 self.feed_name,
@@ -224,10 +223,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self.feed_name,
                 origin_stop_id,
                 sorted({event.line for event in board}),
-                [
-                    f"{item.get('line')}@{item.get('scheduled')}"
-                    for item in items[:5]
-                ],
+                [f"{item.get('line')}@{item.get('scheduled')}" for item in items[:5]],
             )
             departures[journey_id] = enriched
         return departures
