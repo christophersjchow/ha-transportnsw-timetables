@@ -122,8 +122,7 @@ def merge_platforms(
     """Attach an unambiguous live station-board platform to each scheduled trip."""
     if not board:
         if not any(
-            item.get("mode") == "bus" and item.get("platform")
-            for item in departures
+            item.get("mode") == "bus" and item.get("platform") for item in departures
         ):
             return departures
 

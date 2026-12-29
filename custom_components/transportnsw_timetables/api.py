@@ -110,9 +110,7 @@ class TfNSWClient:
         """Fetch the selected feed's GTFS Realtime vehicle-position feed."""
         return await self._get(self._feed.vehicle_positions_path)
 
-    async def async_get_departure_board(
-        self, stop_name: str, when: datetime
-    ) -> bytes:
+    async def async_get_departure_board(self, stop_name: str, when: datetime) -> bytes:
         """Fetch a station board after resolving its GTFS name to a Trip Planner ID."""
         cache_key = stop_name.strip().casefold()
         stop_id = self._departure_stop_ids.get(cache_key)
