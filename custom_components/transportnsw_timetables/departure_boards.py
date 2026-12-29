@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 
 _SYDNEY = ZoneInfo("Australia/Sydney")
+
+_ROUTE_CODE = re.compile(r"^\s*([A-Za-z]{1,3}\s*\d{1,4}|\d{1,4})(?:\b|$)")
 _MAX_MATCH_DIFFERENCE = timedelta(seconds=90)
 _PLATFORM_SUFFIX = re.compile(r"(?:platform|track)\s+(.+)$", re.IGNORECASE)
 
@@ -23,6 +25,13 @@ class BoardDeparture:
     destination: str
     scheduled: datetime
     platform: str
+
+
+def _line_code(value: str) -> str:
+    """Reduce a Trip Planner route label to its GTFS route short name."""
+    text = value.strip()
+    match = _ROUTE_CODE.match(text)
+    return re.sub(r"\s+", "", match.group(1)).upper() if match else text
 
 
 def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
@@ -44,7 +53,7 @@ def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
         location = event.get("location")
         if not isinstance(transportation, dict) or not isinstance(location, dict):
             continue
-        line = transportation.get("number")
+        line_value = transportation.get("number")
         destination = transportation.get("destination")
         destination_name = (
             destination.get("name") if isinstance(destination, dict) else ""
@@ -52,15 +61,15 @@ def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
         scheduled = _datetime(event.get("departureTimePlanned"))
         platform = _platform(location)
         if (
-            not isinstance(line, str)
-            or not line.strip()
+            not isinstance(line_value, str)
+            or not line_value.strip()
             or scheduled is None
             or not platform
         ):
             continue
         board.append(
             BoardDeparture(
-                line=line.strip(),
+                line=_line_code(line_value),
                 destination=(
                     destination_name.strip()
                     if isinstance(destination_name, str)
