@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import os
 
@@ -78,9 +79,18 @@ async def async_setup_entry(
         coordinator = TransportNSWCoordinator(
             hass, client, journeys, entry.entry_id, feed_id
         )
-        # Each feed is fetched once even when it has several configured journeys.
-        await coordinator.async_config_entry_first_refresh()
         coordinators[feed_id] = coordinator
+
+    # Fetching one feed must not make every other configured feed wait on it.
+    try:
+        async with asyncio.TaskGroup() as task_group:
+            for feed_id, coordinator in coordinators.items():
+                task_group.create_task(
+                    coordinator.async_config_entry_first_refresh(),
+                    name=f"{DOMAIN} {feed_id} first refresh",
+                )
+    except* Exception as err:
+        raise err.exceptions[0] from err
 
     entry.runtime_data = TransportNSWData(coordinators)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))

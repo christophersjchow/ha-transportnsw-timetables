@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import zipfile
 from datetime import timedelta
@@ -130,6 +131,73 @@ async def test_setup_entry_creates_direct_journey_sensor(
     assert entity.attributes["departures"][0]["occupancy"] == "moderate"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_setup_entry_refreshes_feed_schedules_concurrently(
+    hass: HomeAssistant,
+) -> None:
+    """A slow feed refresh does not serialize setup of other configured feeds."""
+    started_feeds: set[str] = set()
+    all_schedules_started = asyncio.Event()
+    release_schedule = asyncio.Event()
+
+    class BlockingClient:
+        def __init__(self, feed_id: str) -> None:
+            self.feed_id = feed_id
+
+        async def async_get_schedule(self) -> bytes:
+            started_feeds.add(self.feed_id)
+            if len(started_feeds) == 2:
+                all_schedules_started.set()
+            await release_schedule.wait()
+            return schedule_bundle()
+
+        async def async_get_trip_updates(self) -> bytes:
+            return empty_realtime_feed()
+
+        async def async_get_vehicle_positions(self) -> bytes:
+            return vehicle_positions_feed(start_date="")
+
+        async def async_get_departure_board(self, stop_name: str, when) -> bytes:
+            return b'{"stopEvents": []}'
+
+    def make_client(session, api_key: str, feed, **kwargs) -> BlockingClient:
+        return BlockingClient(feed.feed_id)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="parallel-feed-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[
+            _journey_subentry(subentry_id="train", feed_id="sydneytrains"),
+            _journey_subentry(subentry_id="metro", feed_id="metro"),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.TfNSWClient",
+        side_effect=make_client,
+    ):
+        setup_task = hass.async_create_task(
+            hass.config_entries.async_setup(entry.entry_id)
+        )
+        started_concurrently = False
+        try:
+            try:
+                await asyncio.wait_for(all_schedules_started.wait(), timeout=0.25)
+                started_concurrently = True
+            except TimeoutError:
+                pass
+        finally:
+            release_schedule.set()
+
+        assert await setup_task
+        await hass.async_block_till_done()
+
+    assert started_concurrently, f"Feeds started serially: {sorted(started_feeds)}"
+    assert entry.state is ConfigEntryState.LOADED
 
 
 async def test_cold_start_schedule_failure_obeys_retry_interval(
