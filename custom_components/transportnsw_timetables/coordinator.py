@@ -200,9 +200,18 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         )
         for journey_id, items in departures.items():
             origin_stop_id = self.journeys[journey_id].origin_stop_id
-            departures[journey_id] = merge_platforms(
+            enriched = merge_platforms(
                 items, self._departure_boards.get(origin_stop_id, [])
             )
+            _LOGGER.debug(
+                "Matched %d live platform(s) for %d departures on %s "
+                "from origin stop %s",
+                sum(1 for item in enriched if item.get("platform")),
+                len(enriched),
+                self.feed_name,
+                origin_stop_id,
+            )
+            departures[journey_id] = enriched
         return departures
 
     async def _async_refresh_departure_boards(self, now: datetime) -> None:
@@ -234,6 +243,16 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             payload = await self.client.async_get_departure_board(stop_name, now)
             board = await self.hass.async_add_executor_job(
                 parse_departure_board, payload
+            )
+            _LOGGER.debug(
+                "Parsed %d live platform event(s) for %s origin stop %s: %s",
+                len(board),
+                self.feed_name,
+                stop_id,
+                [
+                    f"{event.line}@{event.scheduled.isoformat()}={event.platform}"
+                    for event in board[:5]
+                ],
             )
         except (TfNSWApiError, ValueError, OSError) as err:
             self._departure_boards.pop(stop_id, None)
