@@ -383,8 +383,7 @@ def test_journeys_include_multiple_routes_between_the_same_stops() -> None:
     bus_options = [
         item
         for item in actual
-        if item["mode"] == "bus"
-        and item["scheduled"].startswith("2026-12-28")
+        if item["mode"] == "bus" and item["scheduled"].startswith("2026-12-28")
     ]
 
     assert [item["line"] for item in bus_options] == ["550", "625"]
