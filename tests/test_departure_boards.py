@@ -1,3 +1,4 @@
+/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Tests for TfNSW station-board platform data."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from custom_components.transportnsw_timetables.departure_boards import (
     merge_platforms,
     parse_departure_board,
     parse_stop_finder,
+    summarize_stop_finder,
 )
 
 
@@ -170,6 +172,54 @@ def test_parse_stop_finder_resolves_best_platform_to_parent_stop() -> None:
     ).encode()
 
     assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
+
+
+def test_parse_stop_finder_accepts_string_best_flag() -> None:
+    """A string true flag still identifies the API's sole best stop."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "10101229",
+                    "name": "Parramatta Station, Parramatta",
+                    "type": "stop",
+                    "isBest": "true",
+                },
+                {
+                    "id": "other",
+                    "name": "Another stop",
+                    "type": "stop",
+                },
+            ]
+        }
+    ).encode()
+
+    assert parse_stop_finder(payload, "Parramatta") == "10101229"
+
+
+def test_summarize_stop_finder_reports_types_and_parent_stop() -> None:
+    """Unresolved lookups can be debugged without logging credentials or full payloads."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "platform-1",
+                    "name": "Platform 1",
+                    "type": "platform",
+                    "parent": {
+                        "id": "10101229",
+                        "name": "Parramatta Station",
+                        "type": "stop",
+                    },
+                }
+            ]
+        }
+    ).encode()
+
+    assert summarize_stop_finder(payload) == (
+        "platform id=platform-1 name=Platform 1 "
+        "parent=stop id=10101229 name=Parramatta Station"
+    )
 
 
 def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None:

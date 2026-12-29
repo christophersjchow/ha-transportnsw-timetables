@@ -1,3 +1,4 @@
+/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Small asynchronous client for TfNSW GTFS feeds."""
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import API_BASE_URL, FeedDefinition
-from .departure_boards import parse_stop_finder
+from .departure_boards import parse_stop_finder, summarize_stop_finder
 
 _SYDNEY = ZoneInfo("Australia/Sydney")
 
@@ -129,8 +130,10 @@ class TfNSWClient:
             )
             stop_id = parse_stop_finder(finder_payload, stop_name)
             if stop_id is None:
+                results = summarize_stop_finder(finder_payload)
                 raise TfNSWApiError(
-                    f"Could not resolve station {stop_name!r} in TfNSW Stop Finder"
+                    f"Could not resolve station {stop_name!r} in TfNSW Stop Finder "
+                    f"(results: {results})"
                 )
             self._departure_stop_ids[cache_key] = stop_id
 

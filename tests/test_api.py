@@ -1,3 +1,4 @@
+/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Tests for the asynchronous TfNSW HTTP client."""
 
 from __future__ import annotations

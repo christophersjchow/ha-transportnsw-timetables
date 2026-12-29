@@ -1,3 +1,4 @@
+/Users/chris/.zlogin:9: nice(5) failed: operation not permitted
 """Parse TfNSW Departure API platform data and match it to timetable trips."""
 
 from __future__ import annotations
@@ -121,7 +122,7 @@ def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
     best_ids = {
         stop_id
         for location, stop, stop_id in candidates
-        if location.get("isBest") is True or stop.get("isBest") is True
+        if _is_best(location.get("isBest")) or _is_best(stop.get("isBest"))
     }
     if len(best_ids) == 1:
         return best_ids.pop()
@@ -130,6 +131,60 @@ def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
     if len(stop_ids) == 1:
         return stop_ids.pop()
     return None
+
+
+def summarize_stop_finder(payload: bytes, limit: int = 5) -> str:
+    """Summarize public Stop Finder candidates without exposing response details."""
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "invalid JSON"
+    if (
+        not isinstance(document, dict)
+        or not isinstance(document.get("locations"), list)
+    ):
+        return "no locations list"
+
+    summaries: list[str] = []
+    for location in document["locations"]:
+        if not isinstance(location, dict):
+            continue
+        location_type = _summary_value(location.get("type"))
+        location_id = _summary_value(location.get("id"))
+        name = _summary_value(
+            location.get("disassembledName") or location.get("name")
+        )
+        summary = f"{location_type} id={location_id} name={name}"
+        parent = location.get("parent")
+        if isinstance(parent, dict):
+            parent_type = _summary_value(parent.get("type"))
+            parent_id = _summary_value(parent.get("id"))
+            parent_name = _summary_value(
+                parent.get("disassembledName") or parent.get("name")
+            )
+            summary += f" parent={parent_type} id={parent_id} name={parent_name}"
+        summaries.append(summary)
+        if len(summaries) >= limit:
+            break
+    return "; ".join(summaries) if summaries else "empty locations"
+
+
+def _summary_value(value: object) -> str:
+    """Return a short, one-line public value suitable for an error message."""
+    if isinstance(value, (str, int, float, bool)):
+        return str(value).replace("\n", " ")[:80]
+    return "?"
+
+
+def _is_best(value: object) -> bool:
+    """Accept the common boolean forms used by rapidJSON Stop Finder."""
+    if value is True:
+        return True
+    return (
+        isinstance(value, (str, int))
+        and not isinstance(value, bool)
+        and str(value).strip().casefold() in {"true", "1"}
+    )
 
 
 def merge_platforms(
