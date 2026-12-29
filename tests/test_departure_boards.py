@@ -88,7 +88,10 @@ def test_parse_departure_board_normalizes_route_name_to_line_code(
     """Trip Planner long names match the timetable's route short name."""
     event = _event(api_line, "2026-12-29T13:14:00+11:00", "6")
 
-    assert parse_departure_board(json.dumps({"stopEvents": [event]}).encode())[0].line == expected
+    assert (
+        parse_departure_board(json.dumps({"stopEvents": [event]}).encode())[0].line
+        == expected
+    )
 
 
 def test_parse_departure_board_falls_back_to_platform_in_location_name() -> None:
