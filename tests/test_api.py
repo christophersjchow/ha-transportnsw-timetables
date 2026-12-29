@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import ClientError
 import pytest
 
-from custom_components.transportnsw_timetables.api import TfNSWApiError, TfNSWClient
+from custom_components.transportnsw_timetables.api import (
+    TfNSWApiError,
+    TfNSWClient,
+    TfNSWRateLimiter,
+)
 from custom_components.transportnsw_timetables.const import FEEDS
 
 
@@ -62,6 +67,108 @@ async def test_client_requests_matching_feed_endpoints() -> None:
 
     assert await client.async_get_trip_updates() == b"payload"
     assert session.request[0] == "http://mock/v2/gtfs/realtime/sydneytrains"
+
+    assert await client.async_get_vehicle_positions() == b"payload"
+    assert session.request[0] == "http://mock/v2/gtfs/vehiclepos/sydneytrains"
+
+
+@pytest.mark.parametrize(
+    ("feed_id", "schedule_path", "realtime_path", "vehicle_positions_path"),
+    [
+        (
+            "sydneytrains",
+            "/v1/gtfs/schedule/sydneytrains",
+            "/v2/gtfs/realtime/sydneytrains",
+            "/v2/gtfs/vehiclepos/sydneytrains",
+        ),
+        (
+            "metro",
+            "/v2/gtfs/schedule/metro",
+            "/v2/gtfs/realtime/metro",
+            "/v2/gtfs/vehiclepos/metro",
+        ),
+        (
+            "buses",
+            "/v1/gtfs/schedule/buses",
+            "/v1/gtfs/realtime/buses",
+            "/v1/gtfs/vehiclepos/buses",
+        ),
+        (
+            "sydneyferries",
+            "/v1/gtfs/schedule/ferries/sydneyferries",
+            "/v1/gtfs/realtime/ferries/sydneyferries",
+            "/v1/gtfs/vehiclepos/ferries/sydneyferries",
+        ),
+        (
+            "sydney_lightrail_innerwest",
+            "/v1/gtfs/schedule/lightrail/innerwest",
+            "/v2/gtfs/realtime/lightrail/innerwest",
+            "/v2/gtfs/vehiclepos/lightrail/innerwest",
+        ),
+        (
+            "sydney_lightrail_cbdandsoutheast",
+            "/v1/gtfs/schedule/lightrail/cbdandsoutheast",
+            "/v1/gtfs/realtime/lightrail/cbdandsoutheast",
+            "/v1/gtfs/vehiclepos/lightrail/cbdandsoutheast",
+        ),
+        (
+            "parramatta_lightrail",
+            "/v1/gtfs/schedule/lightrail/parramatta",
+            "/v1/gtfs/realtime/lightrail/parramatta",
+            "/v1/gtfs/vehiclepos/lightrail/parramatta",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_mode_feed_endpoints(
+    feed_id: str,
+    schedule_path: str,
+    realtime_path: str,
+    vehicle_positions_path: str,
+) -> None:
+    """Each mode selector uses matching schedule and realtime endpoints."""
+    session = _Session(_Response(200))
+    client = TfNSWClient(session, "secret", FEEDS[feed_id], base_url="http://mock/")
+
+    await client.async_get_schedule()
+    assert session.request is not None
+    assert session.request[0] == f"http://mock{schedule_path}"
+
+    await client.async_get_trip_updates()
+    assert session.request is not None
+    assert session.request[0] == f"http://mock{realtime_path}"
+
+    await client.async_get_vehicle_positions()
+    assert session.request is not None
+    assert session.request[0] == f"http://mock{vehicle_positions_path}"
+
+
+@pytest.mark.asyncio
+async def test_clients_share_a_request_rate_limiter() -> None:
+    """Concurrent feeds space requests under TfNSW's five-per-second limit."""
+
+    class TimedSession:
+        def __init__(self) -> None:
+            self.request_times: list[float] = []
+
+        def get(self, url: str, **kwargs: Any) -> _Response:
+            self.request_times.append(asyncio.get_running_loop().time())
+            return _Response(200)
+
+    session = TimedSession()
+    rate_limiter = TfNSWRateLimiter(minimum_interval=0.21)
+    clients = [
+        TfNSWClient(session, "secret", FEEDS[feed_id], rate_limiter=rate_limiter)
+        for feed_id in ("buses", "metro", "sydneytrains", "sydneyferries")
+    ]
+
+    await asyncio.gather(*(client.async_get_vehicle_positions() for client in clients))
+
+    assert len(session.request_times) == 4
+    assert all(
+        later - earlier >= 0.20
+        for earlier, later in zip(session.request_times, session.request_times[1:])
+    )
 
 
 @pytest.mark.parametrize("status", [401, 403])

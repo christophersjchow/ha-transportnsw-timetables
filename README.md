@@ -3,10 +3,11 @@
 [![Python checks](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/quality.yaml/badge.svg?branch=main)](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/quality.yaml)
 [![Hassfest](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/validate.yaml/badge.svg?branch=main)](https://github.com/christophersjchow/ha-transportnsw-timetables/actions/workflows/validate.yaml)
 [![HACS](https://img.shields.io/badge/HACS-Custom%20integration-41BDF5.svg)](https://www.hacs.xyz/)
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/christophersjchow)
 
-A Home Assistant custom integration for Transport for NSW departure boards. It reads a mode-specific GTFS timetable, matches it with that feed's GTFS Realtime trip updates, and exposes one [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md) sensor per stop.
+A Home Assistant custom integration for direct public transport trips in New South Wales. Add one TfNSW API key, then configure as many origin-to-destination journeys as you need. Each journey selects its own transport feed, so it only shows trips that call at the origin and then the destination on that mode's network.
 
-It is built around stops and their service lines. Each sensor lists the upcoming lines leaving one stop; it does not plan journeys.
+The integration matches static GTFS timetables with GTFS Realtime updates and exposes one [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md) sensor per journey. It shows direct services and does not calculate transfers.
 
 ## Supported feeds
 
@@ -14,40 +15,50 @@ It is built around stops and their service lines. Each sensor lists the upcoming
 - Sydney Metro
 - Buses
 - Sydney Ferries
+- Sydney Light Rail — Inner West
+- Sydney Light Rail — CBD & South East
 - Parramatta Light Rail
 
-The feed selector uses matching timetable and realtime endpoints for each mode. The timetable is parsed once per feed entry and persisted with Home Assistant's storage helper. It refreshes every 24 hours; realtime trip updates refresh every 30 seconds. The latest cached timetable is used if a scheduled refresh fails.
+Choose the matching network for each journey. Sydney Light Rail is split into its Inner West (L1) and CBD & South East (L2/L3/LX) feeds; Parramatta Light Rail has its own feed.
 
-TfNSW publishes realtime data about every 15 seconds and static schedules daily. A 30-second poll keeps requests modest while giving boards fresh estimates. Each configured mode entry makes one realtime request per interval, regardless of how many stops are selected in it. For the feed endpoints and update guidance, see [TfNSW API documentation](https://opendata.transport.nsw.gov.au/developers/documentation) and its [FAQ](https://opendata.transport.nsw.gov.au/faqs).
+All journeys on the same feed share one coordinator. It requests trip updates and vehicle positions once per minute for that feed, regardless of the number of journeys, and refreshes its cached static timetable every 24 hours. This halves realtime requests compared with the previous 30-second cadence; the trade-off is that displayed realtime data can be up to a minute old. Requests sharing the API key are spaced to stay under TfNSW's five-per-second throttle. Each feed's timetable is cached separately. The last valid timetable remains available if a scheduled refresh fails.
 
-Sydney Trains feeds can provide predictive occupancy at the stop, including per-carriage values. The integration maps TfNSW's 0–6 statuses to the Departures card's shared labels (`empty`, `low`, `moderate`, `high`, `very_high`, `full`, or `unknown`). Per-carriage values use typed `occupancy_breakdowns`; occupancy is omitted when TfNSW does not provide it.
+The matching vehicle-position feeds are available for buses, Sydney Trains, Metro, ferries, and each supported light-rail network. The integration maps a vehicle's current occupancy to the Departures card's shared labels (empty, low, moderate, high, very_high, full, or unknown). Predictive departure occupancy and per-carriage values from trip updates take precedence when present, especially for trains. If TfNSW does not publish a matching vehicle or occupancy value, the integration omits occupancy rather than estimating it. Vehicle-position access is optional at runtime: if that endpoint rejects the key or is unavailable, departure times continue updating without current-vehicle occupancy.
+
+Add the **Public Transport – Realtime Vehicle Positions** product to the TfNSW API key to receive current occupancy. At the one-minute update interval, using all seven supported feeds makes up to 20,160 realtime requests per day, plus daily schedule refreshes; the default Bronze allowance is 60,000 requests per day. Additional use of the same key also counts against that shared allowance.
 
 ## Requirements
 
-- Home Assistant 2024.10 or later
-- A TfNSW Open Data API key with access to the Public Transport timetable and realtime feeds
+- Home Assistant 2025.3 or later, for config subentries
+- A TfNSW Open Data API key with access to the public transport timetable and realtime feeds. Vehicle-position product access is needed for current-vehicle occupancy.
 
 Create an API key in your [TfNSW Open Data Hub account](https://opendata.transport.nsw.gov.au/).
 
-## Install
+## Install and configure
 
 1. In Home Assistant, open **Settings → Marketplace** and add christophersjchow/ha-transportnsw-timetables as a custom integration repository.
 2. Install **Transport NSW Timetables** and restart Home Assistant.
-3. Add the integration from **Settings → Devices & services**.
-4. Choose a feed, enter the API key, then search for and select one or more stops. Search again to add stops from another area.
-5. Add the resulting sensors to the [Departures card](https://github.com/christophersjchow/departures-card).
+3. Add the integration from **Settings → Devices & services**. Enter your API key and choose the feed for your first journey.
+4. Search for and select an origin and destination in that feed. You can add an optional journey name, such as “To Parramatta Station”.
+5. Open the integration entry and choose **Add journey** for every additional origin and destination. The saved API key is reused; select a feed separately for each journey.
+6. Add the resulting sensors to the [Departures card](https://github.com/christophersjchow/departures-card).
 
-For a bus feed with many stops, search by name, stop code, or GTFS stop ID; the form only displays the matching results.
+The station search matches names, stop codes, and GTFS IDs. It shows at most 100 matching stations at a time. The integration checks that the selected feed contains at least one scheduled service calling at both stops in the right order.
 
 ## Sensors
 
-For each selected stop, the integration creates a timestamp sensor with:
+Each configured journey creates a timestamp sensor with:
 
 - departures_version: 2
-- stop_name, stop_id, stop_code, and attribution
-- An ordered departures list with line, mode, headsign, scheduled and estimated times, platform, line colour, delays, cancellations, and occupancy when available
+- Origin and destination IDs, attribution, and journey name
+- An ordered list of matching direct trips, with line, mode, trip origin, destination, scheduled and estimated departure times, platform, line colour, delay, cancellation, and occupancy when available
+- Scheduled and estimated destination arrival times as additional attributes on each trip
 
-A station board includes its child platforms. Entity IDs use the feed and GTFS stop ID as their unique identifier, so renaming a display name does not change the board's identity.
+The sensor's unique ID stays tied to its configured journey when the display name changes. Each sensor belongs to its journey subentry, so removing a journey also removes its sensor and device.
+
+## Existing station-board entries
+
+Updating from the earlier station-board version keeps the saved API key but removes the old stop selection. Add journeys to the migrated account after the update; the old station boards do not contain a destination and cannot be converted automatically.
 
 ## Development
 
@@ -68,3 +79,11 @@ Releases are created only when a maintainer manually runs **Actions → Release*
 ## Attribution
 
 Data is provided by Transport for NSW under its Open Data terms. This project is independent and is not endorsed by Transport for NSW. The integration includes the required source attribution on its sensors.
+
+## Support the project
+
+If this integration is useful to you, you can [sponsor its maintainer on GitHub](https://github.com/sponsors/christophersjchow).
+
+## Contributing
+
+Bug reports, documentation improvements, and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, checks, and pull request guidance.

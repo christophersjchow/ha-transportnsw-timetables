@@ -1,26 +1,48 @@
 # Contributing
 
-## Local checks
+Thanks for helping improve Transport NSW Timetables. Bug fixes, new feed support, documentation updates, and test improvements are welcome.
+
+## Before you start
+
+- Check existing issues and pull requests to avoid duplicating work.
+- For a significant change, open an issue first to discuss the approach.
+- Keep changes focused and explain the user problem they solve.
+
+## Development setup
 
 Use Python 3.14 and a virtual environment:
 
-    python -m venv .venv
-    source .venv/bin/activate
-    python -m pip install -r requirements_test.txt
-    ruff check .
-    ruff format --check .
-    coverage run -m pytest
-    coverage report
-    docker compose -f test-harness/compose.yaml config --quiet
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements_test.txt
+```
 
-Tests use a synthetic GTFS archive and protobuf messages. They do not need a TfNSW API key or network access.
+Run the checks before opening a pull request:
 
-## Design notes
+```sh
+ruff check .
+ruff format --check .
+coverage run -m pytest
+coverage report --fail-under=95
+docker compose -f test-harness/compose.yaml config --quiet
+```
 
-The config flow stores one matching feed and a set of stops. Each sensor lists all upcoming services for its stop. Static GTFS data is retained through Home Assistant's storage helper, while realtime trip updates are polled every 30 seconds.
+The tests use synthetic GTFS archives and protobuf messages. They do not need a TfNSW API key or network access. The test harness has its own [setup guide](test-harness/README.md).
 
-Keep the card contract generic: map TfNSW values into the Departures format at the integration boundary. Do not add Transport NSW-specific rendering logic to the card.
+## Implementation guidance
+
+- Add new transport feeds through the shared feed definitions. Include the matching official schedule and realtime paths, and endpoint tests for both.
+- Keep the feed selection and stop search in the integration. Sensors should expose the generic [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md).
+- Map Transport for NSW fields to that shared format at the integration boundary; avoid adding TfNSW-specific rendering behavior to the card.
+- Keep tests offline and deterministic. Never commit API keys, credentials, personal data, or real `.env` files.
+- When changing Home Assistant setup or config flow text, keep `strings.json` and `translations/en.json` in sync.
 
 ## Pull requests
 
-Use Conventional Commit titles, explain user-visible changes, and include the output of relevant checks. Do not include secrets or unredacted feed credentials.
+1. Create a focused branch from `main` and use a Conventional Commit title, such as `feat: add Sydney light rail feeds` or `fix: handle missing trip updates`.
+2. Describe the user-visible change and note any feed/API behavior that matters.
+3. Include relevant test and validation output. GitHub Actions runs the Python checks, Home Assistant and HACS validation, and Compose configuration validation.
+4. Keep the pull request free of unrelated formatting changes and secrets.
+
+The maintainer will review changes before merging. Releases are triggered manually by the maintainer after changes are merged.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import API_BASE_URL, FeedDefinition
@@ -16,6 +18,25 @@ class TfNSWApiError(Exception):
         self.status = status
 
 
+class TfNSWRateLimiter:
+    """Keep requests sharing an API key below TfNSW's five-per-second limit."""
+
+    def __init__(self, minimum_interval: float = 0.21) -> None:
+        """Initialize a small spacing limiter for one API key."""
+        self._minimum_interval = minimum_interval
+        self._lock = asyncio.Lock()
+        self._last_request = 0.0
+
+    async def async_acquire(self) -> None:
+        """Wait until this request is spaced from the previous one."""
+        async with self._lock:
+            loop = asyncio.get_running_loop()
+            wait = self._minimum_interval - (loop.time() - self._last_request)
+            if self._last_request and wait > 0:
+                await asyncio.sleep(wait)
+            self._last_request = loop.time()
+
+
 class TfNSWClient:
     """Fetch one matching static schedule and realtime trip-updates feed."""
 
@@ -26,11 +47,13 @@ class TfNSWClient:
         feed: FeedDefinition,
         *,
         base_url: str = API_BASE_URL,
+        rate_limiter: TfNSWRateLimiter | None = None,
     ) -> None:
         """Initialize the client."""
         self._session = session
         self._feed = feed
         self._base_url = base_url.rstrip("/")
+        self._rate_limiter = rate_limiter or TfNSWRateLimiter()
         self._headers = {
             "Authorization": f"apikey {api_key}",
             "Accept": "application/octet-stream",
@@ -38,6 +61,7 @@ class TfNSWClient:
 
     async def _get(self, path: str) -> bytes:
         """Return a binary TfNSW response."""
+        await self._rate_limiter.async_acquire()
         try:
             async with self._session.get(
                 f"{self._base_url}{path}",
@@ -66,3 +90,7 @@ class TfNSWClient:
     async def async_get_trip_updates(self) -> bytes:
         """Fetch the selected feed's GTFS Realtime trip-updates feed."""
         return await self._get(self._feed.trip_updates_path)
+
+    async def async_get_vehicle_positions(self) -> bytes:
+        """Fetch the selected feed's GTFS Realtime vehicle-position feed."""
+        return await self._get(self._feed.vehicle_positions_path)

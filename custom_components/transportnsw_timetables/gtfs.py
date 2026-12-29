@@ -14,9 +14,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from google.protobuf.message import DecodeError
 
 from .const import MAX_DEPARTURES
-from google.transit import gtfs_realtime_pb2
-
-from .tfnsw_realtime import CARRIAGE_PREDICTIVE_OCCUPANCY, FeedMessage
+from .tfnsw_realtime import (
+    CARRIAGE_PREDICTIVE_OCCUPANCY,
+    FeedMessage,
+    STOP_SKIPPED,
+    TRIP_CANCELED,
+)
 
 
 @dataclass(frozen=True)
@@ -50,25 +53,39 @@ class Trip:
     route_id: str
     service_id: str
     headsign: str
+    block_id: str = ""
 
 
 @dataclass(frozen=True)
 class StopTime:
-    """One scheduled departure from a platform."""
+    """One scheduled stop time at a platform."""
 
     trip_id: str
     stop_id: str
     departure_time: str
     sequence: int
     platform: str
+    arrival_time: str = ""
+    station_id: str = ""
+
+
+@dataclass(frozen=True)
+class Journey:
+    """One configured direct journey between two stations."""
+
+    journey_id: str
+    origin_stop_id: str
+    destination_stop_id: str
 
 
 @dataclass(frozen=True)
 class RealtimeStopUpdate:
     """A realtime estimate and occupancy for one stop on a trip."""
 
-    timestamp: int | None = None
-    delay: int | None = None
+    arrival_timestamp: int | None = None
+    arrival_delay: int | None = None
+    departure_timestamp: int | None = None
+    departure_delay: int | None = None
     skipped: bool = False
     occupancy: str | None = None
     occupancy_breakdowns: list[dict[str, Any]] = field(default_factory=list)
@@ -204,13 +221,15 @@ def search_stops(stops: list[Stop], query: str, limit: int) -> list[Stop]:
 
 @dataclass
 class GtfsSchedule:
-    """The timetable rows needed to build boards for selected stations."""
+    """The timetable rows needed to build journeys for selected stations."""
 
     stops: dict[str, Stop]
     stop_options: list[Stop]
     routes: dict[str, Route]
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]
+    trip_stop_times: dict[str, list[StopTime]]
+    trips_by_block: dict[tuple[str, str], list[Trip]]
     calendar: dict[str, dict[str, str]]
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
@@ -244,58 +263,112 @@ class GtfsSchedule:
                         "One or more selected station IDs are not in the feed"
                     )
 
-                # A station board includes stop times at its child platforms.
-                platform_to_station = {
-                    stop_id: stop_id for stop_id in selected_stop_ids
+                # TfNSW train platforms are child stops of a selectable parent
+                # station. Keep the station ID on every parsed stop time so we
+                # can match transfer points between linked trip segments.
+                stop_to_station = {
+                    stop.stop_id: stop.parent_station or stop.stop_id
+                    for stop in all_stops
                 }
-                for stop in all_stops:
-                    if stop.parent_station in selected_stop_ids:
-                        platform_to_station[stop.stop_id] = stop.parent_station
 
-                stop_times: dict[str, list[StopTime]] = {
-                    stop_id: [] for stop_id in selected_stop_ids
-                }
-                trip_ids: set[str] = set()
+                endpoint_trip_ids: set[str] = set()
                 for row in _rows(archive, "stop_times.txt"):
-                    source_stop_id = row.get("stop_id", "")
-                    station_id = platform_to_station.get(source_stop_id)
-                    trip_id = row.get("trip_id", "")
-                    if station_id is None or not trip_id:
+                    source_stop_id = _cell(row, "stop_id")
+                    station_id = stop_to_station.get(source_stop_id)
+                    trip_id = _cell(row, "trip_id")
+                    if station_id not in selected_stop_ids or not trip_id:
                         continue
-                    source_stop = stop_lookup.get(source_stop_id)
-                    if source_stop is None:
+                    if source_stop_id not in stop_lookup:
                         continue
-                    trip_ids.add(trip_id)
-                    stop_times[station_id].append(
-                        StopTime(
-                            trip_id=trip_id,
-                            stop_id=source_stop_id,
-                            departure_time=(
-                                row.get("departure_time", "")
-                                or row.get("arrival_time", "")
-                            ),
-                            sequence=int(row.get("stop_sequence", "0") or 0),
-                            platform=source_stop.platform,
-                        )
-                    )
+                    endpoint_trip_ids.add(trip_id)
 
+                endpoint_blocks: set[tuple[str, str]] = set()
+                endpoint_trips: dict[str, Trip] = {}
+                for row in _rows(archive, "trips.txt"):
+                    trip_id = _cell(row, "trip_id")
+                    if trip_id not in endpoint_trip_ids:
+                        continue
+                    trip = Trip(
+                        trip_id=trip_id,
+                        route_id=_cell(row, "route_id"),
+                        service_id=_cell(row, "service_id"),
+                        headsign=_cell(row, "trip_headsign"),
+                        block_id=_cell(row, "block_id"),
+                    )
+                    endpoint_trips[trip_id] = trip
+                    if trip.block_id:
+                        endpoint_blocks.add((trip.service_id, trip.block_id))
+
+                # Some Sydney Trains services are represented as sequential
+                # GTFS trips. A shared service_id + block_id marks the vehicle
+                # continuation that riders can remain aboard for.
                 trips: dict[str, Trip] = {}
                 route_ids: set[str] = set()
                 service_ids: set[str] = set()
                 for row in _rows(archive, "trips.txt"):
-                    trip_id = row.get("trip_id", "")
-                    if trip_id not in trip_ids:
+                    trip_id = _cell(row, "trip_id")
+                    service_id = _cell(row, "service_id")
+                    block_id = _cell(row, "block_id")
+                    if trip_id not in endpoint_trip_ids and (
+                        not block_id or (service_id, block_id) not in endpoint_blocks
+                    ):
                         continue
-                    route_id = row.get("route_id", "")
-                    service_id = row.get("service_id", "")
-                    trips[trip_id] = Trip(
+                    trip = endpoint_trips.get(trip_id) or Trip(
                         trip_id=trip_id,
-                        route_id=route_id,
+                        route_id=_cell(row, "route_id"),
                         service_id=service_id,
                         headsign=_cell(row, "trip_headsign"),
+                        block_id=block_id,
                     )
-                    route_ids.add(route_id)
-                    service_ids.add(service_id)
+                    trips[trip_id] = trip
+                    route_ids.add(trip.route_id)
+                    service_ids.add(trip.service_id)
+
+                relevant_trip_ids = set(trips)
+                stop_times: dict[str, list[StopTime]] = {
+                    stop_id: [] for stop_id in selected_stop_ids
+                }
+                trip_stop_times: dict[str, list[StopTime]] = {
+                    trip_id: [] for trip_id in relevant_trip_ids
+                }
+                for row in _rows(archive, "stop_times.txt"):
+                    trip_id = _cell(row, "trip_id")
+                    if trip_id not in relevant_trip_ids:
+                        continue
+                    source_stop_id = _cell(row, "stop_id")
+                    source_stop = stop_lookup.get(source_stop_id)
+                    station_id = stop_to_station.get(source_stop_id)
+                    if source_stop is None or station_id is None:
+                        continue
+                    stop_time = StopTime(
+                        trip_id=trip_id,
+                        stop_id=source_stop_id,
+                        departure_time=(
+                            _cell(row, "departure_time") or _cell(row, "arrival_time")
+                        ),
+                        sequence=int(_cell(row, "stop_sequence") or 0),
+                        platform=source_stop.platform,
+                        arrival_time=(
+                            _cell(row, "arrival_time") or _cell(row, "departure_time")
+                        ),
+                        station_id=station_id,
+                    )
+                    trip_stop_times[trip_id].append(stop_time)
+                    if station_id in selected_stop_ids:
+                        stop_times[station_id].append(stop_time)
+
+                for rows in trip_stop_times.values():
+                    rows.sort(key=lambda item: item.sequence)
+                for rows in stop_times.values():
+                    rows.sort(key=lambda item: item.sequence)
+                trips_by_block: dict[tuple[str, str], list[Trip]] = {}
+                for trip in trips.values():
+                    route_ids.add(trip.route_id)
+                    service_ids.add(trip.service_id)
+                    if trip.block_id:
+                        trips_by_block.setdefault(
+                            (trip.service_id, trip.block_id), []
+                        ).append(trip)
 
                 routes = {}
                 for row in _rows(archive, "routes.txt"):
@@ -356,21 +429,104 @@ class GtfsSchedule:
             routes=routes,
             trips=trips,
             stop_times=stop_times,
+            trip_stop_times=trip_stop_times,
+            trips_by_block=trips_by_block,
             calendar=calendar,
             calendar_dates=calendar_dates,
             timezone=feed_timezone,
         )
 
-    def departures(
+    def has_direct_journey(self, origin_stop_id: str, destination_stop_id: str) -> bool:
+        """Check for a direct trip or a same-vehicle GTFS block continuation."""
+        for origin_time in self.stop_times.get(origin_stop_id, []):
+            trip = self.trips.get(origin_time.trip_id)
+            if trip is None or trip.route_id not in self.routes:
+                continue
+            if self._destination_time(origin_time, destination_stop_id) is not None:
+                return True
+        return False
+
+    def _destination_time(
+        self, origin_time: StopTime, destination_stop_id: str
+    ) -> tuple[Trip, StopTime] | None:
+        """Find the destination on this trip or sequential trips in its block."""
+        trip = self.trips.get(origin_time.trip_id)
+        sequence_after = origin_time.sequence
+        visited: set[str] = set()
+        destination_times = self.stop_times.get(destination_stop_id, [])
+
+        while trip is not None and trip.trip_id not in visited:
+            visited.add(trip.trip_id)
+            match = next(
+                (
+                    stop_time
+                    for stop_time in destination_times
+                    if stop_time.trip_id == trip.trip_id
+                    and stop_time.sequence > sequence_after
+                ),
+                None,
+            )
+            if match is not None:
+                return trip, match
+            if not trip.block_id:
+                return None
+
+            current_times = self.trip_stop_times.get(trip.trip_id, [])
+            if not current_times:
+                return None
+            terminal = current_times[-1]
+            terminal_station = terminal.station_id or terminal.stop_id
+            terminal_seconds = _gtfs_time_seconds(
+                terminal.arrival_time or terminal.departure_time
+            )
+            if terminal_seconds is None:
+                return None
+
+            next_trip: Trip | None = None
+            next_start_seconds: int | None = None
+            next_start_sequence = 0
+            for candidate in self.trips_by_block.get(
+                (trip.service_id, trip.block_id), []
+            ):
+                if candidate.trip_id in visited:
+                    continue
+                candidate_times = self.trip_stop_times.get(candidate.trip_id, [])
+                if not candidate_times:
+                    continue
+                first = candidate_times[0]
+                first_station = first.station_id or first.stop_id
+                first_seconds = _gtfs_time_seconds(
+                    first.departure_time or first.arrival_time
+                )
+                if (
+                    first_station != terminal_station
+                    or first_seconds is None
+                    or first_seconds < terminal_seconds
+                ):
+                    continue
+                if next_start_seconds is None or first_seconds < next_start_seconds:
+                    next_trip = candidate
+                    next_start_seconds = first_seconds
+                    next_start_sequence = first.sequence
+
+            if next_trip is None:
+                return None
+            trip = next_trip
+            sequence_after = next_start_sequence - 1
+
+        return None
+
+    def journeys(
         self,
         now: datetime,
-        timezone: tzinfo,
         realtime: dict[tuple[str, str], RealtimeTrip],
+        journeys: Mapping[str, Journey],
+        vehicle_occupancy: Mapping[tuple[str, str], str] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Build upcoming departures for every configured station."""
-        local_now = now.astimezone(timezone)
+        """Build upcoming direct trips for every configured origin and destination."""
+        local_now = now.astimezone(self.timezone)
         results: dict[str, list[tuple[datetime, dict[str, Any]]]] = {
-            stop_id: [] for stop_id in self.stops
+            journey_id: [] for journey_id in journeys
         }
         service_days = (
             local_now.date() - timedelta(days=1),
@@ -380,60 +536,103 @@ class GtfsSchedule:
         for service_day in service_days:
             active_services = self._active_services(service_day)
             service_date = service_day.strftime("%Y%m%d")
-            for station_id, times in self.stop_times.items():
-                for stop_time in times:
+            for journey_id, journey in journeys.items():
+                origin = self.stops.get(journey.origin_stop_id)
+                destination = self.stops.get(journey.destination_stop_id)
+                if origin is None or destination is None:
+                    continue
+                for stop_time in self.stop_times.get(journey.origin_stop_id, []):
                     trip = self.trips.get(stop_time.trip_id)
                     if trip is None or trip.service_id not in active_services:
                         continue
-                    if not stop_time.departure_time:
-                        continue
-                    scheduled = _service_time(
-                        service_day, stop_time.departure_time, timezone
+                    destination_match = self._destination_time(
+                        stop_time, journey.destination_stop_id
                     )
-                    if scheduled < local_now - timedelta(minutes=1):
+                    if destination_match is None or not stop_time.departure_time:
                         continue
+                    arrival_trip, next_stop = destination_match
+                    scheduled = _service_time(
+                        service_day, stop_time.departure_time, self.timezone
+                    )
+                    scheduled_arrival = (
+                        _service_time(
+                            service_day, next_stop.arrival_time, self.timezone
+                        )
+                        if next_stop.arrival_time
+                        else None
+                    )
                     status = realtime.get((trip.trip_id, service_date))
                     if status is None:
                         status = realtime.get((trip.trip_id, ""))
-                    stop_update = (
+                    arrival_status = realtime.get((arrival_trip.trip_id, service_date))
+                    if arrival_status is None:
+                        arrival_status = realtime.get((arrival_trip.trip_id, ""))
+                    if arrival_status is None:
+                        arrival_status = status
+                    origin_update = (
                         status.stops.get(stop_time.stop_id) if status else None
                     )
-                    if stop_update and stop_update.skipped:
+                    destination_update = (
+                        arrival_status.stops.get(next_stop.stop_id)
+                        if arrival_status
+                        else None
+                    )
+                    if (origin_update and origin_update.skipped) or (
+                        destination_update and destination_update.skipped
+                    ):
                         continue
 
-                    estimated = scheduled
-                    if stop_update and stop_update.timestamp is not None:
-                        estimated = datetime.fromtimestamp(
-                            stop_update.timestamp, tz=timezone
-                        )
-                    elif stop_update and stop_update.delay is not None:
-                        estimated += timedelta(seconds=stop_update.delay)
-                    elif status and status.trip_delay is not None:
-                        estimated += timedelta(seconds=status.trip_delay)
+                    estimated = _estimated_time(
+                        scheduled,
+                        origin_update,
+                        event="departure",
+                        trip_delay=status.trip_delay if status else None,
+                        timezone=self.timezone,
+                    )
                     if estimated < local_now - timedelta(minutes=1):
                         continue
-
+                    estimated_arrival = (
+                        _estimated_time(
+                            scheduled_arrival,
+                            destination_update,
+                            event="arrival",
+                            trip_delay=(
+                                arrival_status.trip_delay
+                                if arrival_status
+                                and arrival_status.trip_delay is not None
+                                else status.trip_delay
+                                if status
+                                else None
+                            ),
+                            timezone=self.timezone,
+                        )
+                        if scheduled_arrival
+                        else None
+                    )
                     route = self.routes.get(trip.route_id)
                     if route is None:
                         continue
                     item: dict[str, Any] = {
                         "id": (
-                            f"tfnsw:{station_id}:{trip.trip_id}:"
+                            f"tfnsw:{journey_id}:{trip.trip_id}:"
                             f"{service_date}:{stop_time.sequence}"
                         ),
                         "line": route.short_name or route.long_name,
                         "mode": _route_mode(route.route_type),
-                        "headsign": trip.headsign,
+                        "origin": origin.name,
+                        "headsign": destination.name,
                         "scheduled": scheduled.isoformat(),
                         "estimated": estimated.isoformat(),
                         "realtime": bool(
                             status
                             and (
                                 (
-                                    stop_update
+                                    origin_update
                                     and (
-                                        stop_update.timestamp is not None
-                                        or stop_update.delay is not None
+                                        origin_update.departure_timestamp is not None
+                                        or origin_update.arrival_timestamp is not None
+                                        or origin_update.departure_delay is not None
+                                        or origin_update.arrival_delay is not None
                                     )
                                 )
                                 or status.trip_delay is not None
@@ -444,26 +643,52 @@ class GtfsSchedule:
                     delay = int((estimated - scheduled).total_seconds())
                     if delay:
                         item["delay"] = delay
-                    if status and status.cancelled:
+                    if (status and status.cancelled) or (
+                        arrival_status and arrival_status.cancelled
+                    ):
                         item["cancelled"] = True
                     if route.color:
                         item["color"] = route.color
                     if stop_time.platform:
                         item["platform"] = stop_time.platform
-                    if stop_update and stop_update.occupancy is not None:
-                        item["occupancy"] = stop_update.occupancy
-                    if stop_update and stop_update.occupancy_breakdowns:
-                        item["occupancy_breakdowns"] = stop_update.occupancy_breakdowns
-                    results[station_id].append((estimated, item))
+                    current_vehicle_occupancy = None
+                    if vehicle_occupancy is not None:
+                        current_vehicle_occupancy = vehicle_occupancy.get(
+                            (trip.trip_id, service_date)
+                        )
+                        # A VehiclePosition's TripDescriptor may omit start_date.
+                        # Its occupancy describes a vehicle operating now. Only
+                        # use it for a departure on the current physical date;
+                        # GTFS times over 24:00 can put tomorrow's copy on a
+                        # service date that is still today.
+                        if (
+                            current_vehicle_occupancy is None
+                            and scheduled.date() <= local_now.date()
+                        ):
+                            current_vehicle_occupancy = vehicle_occupancy.get(
+                                (trip.trip_id, "")
+                            )
+                    if origin_update and origin_update.occupancy is not None:
+                        item["occupancy"] = origin_update.occupancy
+                    elif current_vehicle_occupancy is not None:
+                        item["occupancy"] = current_vehicle_occupancy
+                    if origin_update and origin_update.occupancy_breakdowns:
+                        item["occupancy_breakdowns"] = (
+                            origin_update.occupancy_breakdowns
+                        )
+                    if estimated_arrival is not None:
+                        item["arrival_scheduled"] = scheduled_arrival.isoformat()
+                        item["arrival_estimated"] = estimated_arrival.isoformat()
+                    results[journey_id].append((estimated, item))
 
         return {
-            station_id: [
+            journey_id: [
                 item
                 for _, item in sorted(
                     departures, key=lambda value: (value[0], value[1]["id"])
                 )[:MAX_DEPARTURES]
             ]
-            for station_id, departures in results.items()
+            for journey_id, departures in results.items()
         }
 
     def _active_services(self, service_day: date) -> set[str]:
@@ -492,6 +717,17 @@ class GtfsSchedule:
         return active
 
 
+def _gtfs_time_seconds(value: str) -> int | None:
+    """Parse a GTFS service time into seconds after service-day midnight."""
+    try:
+        hours, minutes, seconds = (int(part) for part in value.split(":"))
+    except ValueError, TypeError:
+        return None
+    if hours < 0 or minutes not in range(60) or seconds not in range(60):
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
 def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:
     """Convert GTFS time, including values beyond 24:00, to a local timestamp."""
     try:
@@ -502,6 +738,37 @@ def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:
         raise ValueError(f"Invalid GTFS time: {value}")
     midnight = datetime.combine(service_day, time.min, tzinfo=timezone)
     return midnight + timedelta(hours=hours, minutes=minutes, seconds=seconds)
+
+
+def _estimated_time(
+    scheduled: datetime,
+    update: RealtimeStopUpdate | None,
+    *,
+    event: str,
+    trip_delay: int | None,
+    timezone: tzinfo,
+) -> datetime:
+    """Apply the matching realtime stop event, falling back to trip delay."""
+    if update is not None:
+        if event == "departure":
+            timestamps = (update.departure_timestamp, update.arrival_timestamp)
+            delays = (update.departure_delay, update.arrival_delay)
+        else:
+            timestamps = (update.arrival_timestamp, update.departure_timestamp)
+            delays = (update.arrival_delay, update.departure_delay)
+        if (
+            timestamp := next(
+                (value for value in timestamps if value is not None), None
+            )
+        ) is not None:
+            return datetime.fromtimestamp(timestamp, tz=timezone)
+        if (
+            delay := next((value for value in delays if value is not None), None)
+        ) is not None:
+            return scheduled + timedelta(seconds=delay)
+    if trip_delay is not None:
+        return scheduled + timedelta(seconds=trip_delay)
+    return scheduled
 
 
 def _route_mode(route_type: int) -> str:
@@ -582,41 +849,29 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
         if not trip_id:
             continue
         start_date = trip_descriptor.start_date
-        cancelled = (
-            trip_descriptor.schedule_relationship
-            == gtfs_realtime_pb2.TripDescriptor.CANCELED
-        )
+        cancelled = trip_descriptor.schedule_relationship == TRIP_CANCELED
         trip_delay = update.delay if update.HasField("delay") else None
         stop_updates: dict[str, RealtimeStopUpdate] = {}
         for stop_update in update.stop_time_update:
             if not stop_update.stop_id:
                 continue
-            event = None
-            if stop_update.HasField("departure"):
-                event = stop_update.departure
-            elif stop_update.HasField("arrival"):
-                event = stop_update.arrival
-            timestamp = event.time if event and event.HasField("time") else None
-            if timestamp is not None and timestamp < 0:
-                timestamp = None
-            if timestamp is not None:
-                try:
-                    datetime.fromtimestamp(timestamp, tz=timezone.utc)
-                except OverflowError, OSError, ValueError:
-                    timestamp = None
-            delay = event.delay if event and event.HasField("delay") else None
+            arrival_timestamp, arrival_delay = _event_values(
+                stop_update.arrival if stop_update.HasField("arrival") else None
+            )
+            departure_timestamp, departure_delay = _event_values(
+                stop_update.departure if stop_update.HasField("departure") else None
+            )
             occupancy = (
                 _occupancy(stop_update.departure_occupancy_status)
                 if stop_update.HasField("departure_occupancy_status")
                 else None
             )
             stop_updates[stop_update.stop_id] = RealtimeStopUpdate(
-                timestamp=timestamp,
-                delay=delay,
-                skipped=(
-                    stop_update.schedule_relationship
-                    == gtfs_realtime_pb2.TripUpdate.StopTimeUpdate.SKIPPED
-                ),
+                arrival_timestamp=arrival_timestamp,
+                arrival_delay=arrival_delay,
+                departure_timestamp=departure_timestamp,
+                departure_delay=departure_delay,
+                skipped=(stop_update.schedule_relationship == STOP_SKIPPED),
                 occupancy=occupancy,
                 occupancy_breakdowns=(
                     [
@@ -636,3 +891,43 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
             stops=stop_updates,
         )
     return result
+
+
+def parse_vehicle_positions(payload: bytes) -> dict[tuple[str, str], str]:
+    """Decode current vehicle occupancy, keyed by GTFS trip and service date."""
+    message = FeedMessage()
+    try:
+        message.ParseFromString(payload)
+    except DecodeError as err:
+        raise ValueError(
+            "The vehicle-position feed is not valid GTFS Realtime"
+        ) from err
+
+    result: dict[tuple[str, str], str] = {}
+    for entity in message.entity:
+        if not entity.HasField("vehicle"):
+            continue
+        vehicle = entity.vehicle
+        trip = vehicle.trip
+        if not trip.trip_id or not vehicle.HasField("occupancy_status"):
+            continue
+        occupancy = _occupancy(vehicle.occupancy_status)
+        if occupancy is not None:
+            start_date = trip.start_date if trip.HasField("start_date") else ""
+            result[(trip.trip_id, start_date)] = occupancy
+    return result
+
+
+def _event_values(event: Any) -> tuple[int | None, int | None]:
+    """Extract a validated GTFS Realtime stop-event time and delay."""
+    timestamp = event.time if event is not None and event.HasField("time") else None
+    if timestamp is not None:
+        if timestamp < 0:
+            timestamp = None
+        else:
+            try:
+                datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            except OverflowError, OSError, ValueError:
+                timestamp = None
+    delay = event.delay if event is not None and event.HasField("delay") else None
+    return timestamp, delay

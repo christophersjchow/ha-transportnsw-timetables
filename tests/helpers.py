@@ -40,6 +40,14 @@ def schedule_bundle() -> bytes:
                 "location_type": "0",
             },
             {
+                "stop_id": "HBR",
+                "stop_name": "Hornsby Station",
+                "stop_code": "HBR",
+                "platform_code": "",
+                "parent_station": "",
+                "location_type": "1",
+            },
+            {
                 "stop_id": "PAR",
                 "stop_name": "Parramatta Station",
                 "stop_code": "PAR",
@@ -100,26 +108,7 @@ def schedule_bundle() -> bytes:
                 ("L4", "Carlingford"),
             )
         ],
-        "stop_times.txt": [
-            {
-                "trip_id": f"TRIP_{route}",
-                "arrival_time": time_value,
-                "departure_time": time_value,
-                "stop_id": stop,
-                "stop_sequence": str(index),
-            }
-            for index, (route, time_value, stop) in enumerate(
-                (
-                    ("T9", "09:10:00", "EPP1"),
-                    ("M1", "09:20:00", "EPP1"),
-                    ("550", "09:30:00", "EPP1"),
-                    ("F1", "09:40:00", "EPP1"),
-                    ("L4", "09:50:00", "EPP1"),
-                    ("T9", "10:00:00", "PAR"),
-                ),
-                1,
-            )
-        ],
+        "stop_times.txt": [],
         "calendar.txt": [
             {
                 "service_id": "WEEK",
@@ -133,6 +122,174 @@ def schedule_bundle() -> bytes:
                 "start_date": "20261201",
                 "end_date": "20270131",
             }
+        ],
+    }
+    for index, (route, time_value, arrival_value) in enumerate(
+        (
+            ("T9", "09:10:00", "10:00:00"),
+            ("M1", "09:20:00", "10:10:00"),
+            ("550", "09:30:00", "10:20:00"),
+            ("F1", "09:40:00", "10:30:00"),
+            ("L4", "09:50:00", "10:40:00"),
+        ),
+        1,
+    ):
+        if route == "T9":
+            tables["stop_times.txt"].append(
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": "08:50:00",
+                    "departure_time": "08:50:00",
+                    "stop_id": "HBR",
+                    "stop_sequence": "0",
+                }
+            )
+        tables["stop_times.txt"].extend(
+            [
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": time_value,
+                    "departure_time": time_value,
+                    "stop_id": "EPP1",
+                    "stop_sequence": str(index * 2 - 1),
+                },
+                {
+                    "trip_id": f"TRIP_{route}",
+                    "arrival_time": arrival_value,
+                    "departure_time": arrival_value,
+                    "stop_id": "PAR",
+                    "stop_sequence": str(index * 2),
+                },
+            ]
+        )
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename, rows in tables.items():
+            output = io.StringIO(newline="")
+            writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+            archive.writestr(f"feed/{filename}", output.getvalue())
+    return bundle.getvalue()
+
+
+def block_schedule_bundle(continuation_service_id: str = "WEEK") -> bytes:
+    """Build two GTFS trips that continue through the same vehicle block."""
+    tables = {
+        "agency.txt": [
+            {
+                "agency_id": "TfNSW",
+                "agency_name": "Transport for NSW",
+                "agency_url": "https://transportnsw.info/",
+                "agency_timezone": "Australia/Sydney",
+            }
+        ],
+        "stops.txt": [
+            {
+                "stop_id": station,
+                "stop_name": name,
+                "stop_code": "",
+                "platform_code": "",
+                "parent_station": "",
+                "location_type": "1",
+            }
+            for station, name in (
+                ("PAR", "Parramatta Station"),
+                ("CEN", "Central Station"),
+                ("TWN", "Town Hall Station"),
+            )
+        ]
+        + [
+            {
+                "stop_id": platform,
+                "stop_name": f"{name}, Platform {number}",
+                "stop_code": "",
+                "platform_code": number,
+                "parent_station": station,
+                "location_type": "0",
+            }
+            for station, name, platform, number in (
+                ("PAR", "Parramatta Station", "PAR1", "1"),
+                ("CEN", "Central Station", "CEN18", "18"),
+                ("TWN", "Town Hall Station", "TWN2", "2"),
+            )
+        ],
+        "routes.txt": [
+            {
+                "route_id": "T1",
+                "route_short_name": "T1",
+                "route_long_name": "North Shore & Western Line",
+                "route_type": "2",
+                "route_color": "F6891F",
+            },
+            {
+                "route_id": "T2",
+                "route_short_name": "T2",
+                "route_long_name": "Inner West & Leppington Line",
+                "route_type": "2",
+                "route_color": "00A94F",
+            },
+        ],
+        "trips.txt": [
+            {
+                "route_id": "T1",
+                "service_id": "WEEK",
+                "trip_id": "TRIP_TO_CENTRAL",
+                "trip_headsign": "Central",
+                "block_id": "BLOCK_1",
+            },
+            {
+                "route_id": "T2",
+                "service_id": continuation_service_id,
+                "trip_id": "TRIP_FROM_CENTRAL",
+                "trip_headsign": "Town Hall",
+                "block_id": "BLOCK_1",
+            },
+        ],
+        "stop_times.txt": [
+            {
+                "trip_id": "TRIP_TO_CENTRAL",
+                "arrival_time": "09:10:00",
+                "departure_time": "09:10:00",
+                "stop_id": "PAR1",
+                "stop_sequence": "1",
+            },
+            {
+                "trip_id": "TRIP_TO_CENTRAL",
+                "arrival_time": "09:38:00",
+                "departure_time": "09:38:00",
+                "stop_id": "CEN18",
+                "stop_sequence": "2",
+            },
+            {
+                "trip_id": "TRIP_FROM_CENTRAL",
+                "arrival_time": "09:38:00",
+                "departure_time": "09:39:00",
+                "stop_id": "CEN18",
+                "stop_sequence": "1",
+            },
+            {
+                "trip_id": "TRIP_FROM_CENTRAL",
+                "arrival_time": "09:45:00",
+                "departure_time": "09:45:00",
+                "stop_id": "TWN2",
+                "stop_sequence": "2",
+            },
+        ],
+        "calendar.txt": [
+            {
+                "service_id": service_id,
+                "monday": "1",
+                "tuesday": "1",
+                "wednesday": "1",
+                "thursday": "1",
+                "friday": "1",
+                "saturday": "1",
+                "sunday": "1",
+                "start_date": "20261201",
+                "end_date": "20270131",
+            }
+            for service_id in {"WEEK", continuation_service_id}
         ],
     }
     bundle = io.BytesIO()
@@ -150,6 +307,21 @@ def empty_realtime_feed() -> bytes:
     """Return a valid empty GTFS Realtime feed."""
     feed = FeedMessage()
     feed.header.gtfs_realtime_version = "2.0"
+    return feed.SerializeToString()
+
+
+def vehicle_positions_feed(
+    trip_id: str = "TRIP_T9",
+    start_date: str = "20261228",
+    occupancy: int = 2,
+) -> bytes:
+    """Build a minimal GTFS Realtime vehicle-position fixture."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    vehicle = feed.entity.add(id="vehicle").vehicle
+    vehicle.trip.trip_id = trip_id
+    vehicle.trip.start_date = start_date
+    vehicle.occupancy_status = occupancy
     return feed.SerializeToString()
 
 

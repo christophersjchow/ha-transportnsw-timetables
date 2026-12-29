@@ -10,20 +10,30 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
-from .api import TfNSWClient
-from .const import CONF_API_KEY, CONF_FEED_ID, CONF_STOP_IDS, FEEDS
+from .api import TfNSWClient, TfNSWRateLimiter
+from .const import (
+    CONF_API_KEY,
+    CONF_DESTINATION_STOP_ID,
+    CONF_FEED_ID,
+    CONF_ORIGIN_STOP_ID,
+    DOMAIN,
+    FEEDS,
+    SUBENTRY_TYPE_JOURNEY,
+)
 from .coordinator import TransportNSWCoordinator
+from .gtfs import Journey
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 
 @dataclass
 class TransportNSWData:
-    """Runtime data for one TfNSW feed configuration."""
+    """Runtime data for the account and its feed coordinators."""
 
-    client: TfNSWClient
-    coordinator: TransportNSWCoordinator
+    coordinators: dict[str, TransportNSWCoordinator]
 
 
 TransportNSWConfigEntry = ConfigEntry[TransportNSWData]
@@ -32,23 +42,36 @@ TransportNSWConfigEntry = ConfigEntry[TransportNSWData]
 async def async_setup_entry(
     hass: HomeAssistant, entry: TransportNSWConfigEntry
 ) -> bool:
-    """Set up the selected TfNSW feed and station boards."""
-    feed = FEEDS[entry.data[CONF_FEED_ID]]
+    """Set up one shared API key and a coordinator for each selected feed."""
     session: ClientSession = async_get_clientsession(hass)
-    client = TfNSWClient(
-        session,
-        entry.data[CONF_API_KEY],
-        feed,
-        base_url=os.environ.get(
-            "TFNSW_API_BASE_URL", "https://api.transport.nsw.gov.au"
-        ),
-    )
-    stop_ids = set(entry.options.get(CONF_STOP_IDS, entry.data[CONF_STOP_IDS]))
-    coordinator = TransportNSWCoordinator(hass, client, stop_ids, entry.entry_id)
+    base_url = os.environ.get("TFNSW_API_BASE_URL", "https://api.transport.nsw.gov.au")
+    journeys_by_feed: dict[str, dict[str, Journey]] = {}
+    for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY):
+        feed_id = subentry.data[CONF_FEED_ID]
+        journeys_by_feed.setdefault(feed_id, {})[subentry.subentry_id] = Journey(
+            journey_id=subentry.subentry_id,
+            origin_stop_id=subentry.data[CONF_ORIGIN_STOP_ID],
+            destination_stop_id=subentry.data[CONF_DESTINATION_STOP_ID],
+        )
 
-    # The first refresh loads the cached timetable (or downloads it) and realtime data.
-    await coordinator.async_config_entry_first_refresh()
-    entry.runtime_data = TransportNSWData(client, coordinator)
+    coordinators: dict[str, TransportNSWCoordinator] = {}
+    rate_limiter = TfNSWRateLimiter()
+    for feed_id, journeys in journeys_by_feed.items():
+        client = TfNSWClient(
+            session,
+            entry.data[CONF_API_KEY],
+            FEEDS[feed_id],
+            base_url=base_url,
+            rate_limiter=rate_limiter,
+        )
+        coordinator = TransportNSWCoordinator(
+            hass, client, journeys, entry.entry_id, feed_id
+        )
+        # Each feed is fetched once even when it has several configured journeys.
+        await coordinator.async_config_entry_first_refresh()
+        coordinators[feed_id] = coordinator
+
+    entry.runtime_data = TransportNSWData(coordinators)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
@@ -57,12 +80,42 @@ async def async_setup_entry(
 async def async_unload_entry(
     hass: HomeAssistant, entry: TransportNSWConfigEntry
 ) -> bool:
-    """Unload the station sensors."""
+    """Unload all journey sensors."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_reload_entry(
     hass: HomeAssistant, entry: TransportNSWConfigEntry
 ) -> None:
-    """Reload when the station selection changes."""
+    """Reload when a journey is added, changed, or removed."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Keep existing API credentials while moving old board entries forward."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        api_key = entry.data.get(CONF_API_KEY)
+        if not isinstance(api_key, str) or not api_key:
+            return False
+        # A station board has no destination, so users add journeys after migration.
+        entity_registry = er.async_get(hass)
+        for entity in er.async_entries_for_config_entry(
+            entity_registry, entry.entry_id
+        ):
+            if entity.platform == DOMAIN:
+                entity_registry.async_remove(entity.entity_id)
+        device_registry = dr.async_get(hass)
+        for device in dr.async_entries_for_config_entry(
+            device_registry, entry.entry_id
+        ):
+            if any(identifier[0] == DOMAIN for identifier in device.identifiers):
+                device_registry.async_remove_device(device.id)
+        hass.config_entries.async_update_entry(
+            entry,
+            data={CONF_API_KEY: api_key},
+            options={},
+            version=2,
+        )
+    return True

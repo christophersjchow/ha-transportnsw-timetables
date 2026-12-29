@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
-from google.transit import gtfs_realtime_pb2
+
+TRIP_CANCELED = 3
+STOP_SKIPPED = 1
+
+
+def _standard_realtime_descriptor() -> bytes:
+    """Get the schema without importing another generated module globally."""
+    default_pool = descriptor_pool.Default()
+    try:
+        descriptor = default_pool.FindMessageTypeByName("transit_realtime.FeedMessage")
+    except KeyError:
+        # Generated gtfs_realtime_pb2 modules write to Protobuf's global pool.
+        from google.transit import gtfs_realtime_pb2
+
+        return gtfs_realtime_pb2.DESCRIPTOR.serialized_pb
+    return descriptor.file.serialized_pb
 
 
 def _enum(enum: descriptor_pb2.EnumDescriptorProto, name: str, number: int) -> None:
@@ -27,14 +42,11 @@ def _add_occupancy_enum(
         _enum(enum, name, number)
 
 
-def _build_feed_type() -> tuple[type, object]:
-    """Build a parser with the TfNSW StopTimeUpdate extension registered."""
+def _build_feed_type() -> tuple[type, object, type, type]:
+    """Build a private-pool parser with the TfNSW carriage extension."""
     pool = descriptor_pool.DescriptorPool()
-    for dependency in gtfs_realtime_pb2.DESCRIPTOR.dependencies:
-        pool.AddSerializedFile(dependency.serialized_pb)
-
     file_proto = descriptor_pb2.FileDescriptorProto.FromString(
-        gtfs_realtime_pb2.DESCRIPTOR.serialized_pb
+        _standard_realtime_descriptor()
     )
     trip_update = next(
         message for message in file_proto.message_type if message.name == "TripUpdate"
@@ -93,22 +105,37 @@ def _build_feed_type() -> tuple[type, object]:
     if not stop_update.extension_range:
         stop_update.extension_range.add(start=1000, end=2000)
 
-    extension = file_proto.extension.add()
-    extension.name = "carriage_seq_predictive_occupancy"
-    extension.number = 1007
-    extension.label = descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED
-    extension.type = descriptor_pb2.FieldDescriptorProto.TYPE_MESSAGE
-    extension.type_name = ".transit_realtime.CarriageDescriptor"
-    extension.extendee = ".transit_realtime.TripUpdate.StopTimeUpdate"
+    if not any(
+        extension.name == "carriage_seq_predictive_occupancy"
+        for extension in file_proto.extension
+    ):
+        extension = file_proto.extension.add()
+        extension.name = "carriage_seq_predictive_occupancy"
+        extension.number = 1007
+        extension.label = descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED
+        extension.type = descriptor_pb2.FieldDescriptorProto.TYPE_MESSAGE
+        extension.type_name = ".transit_realtime.CarriageDescriptor"
+        extension.extendee = ".transit_realtime.TripUpdate.StopTimeUpdate"
 
     pool.AddSerializedFile(file_proto.SerializeToString())
     feed_type = message_factory.GetMessageClass(
         pool.FindMessageTypeByName("transit_realtime.FeedMessage")
     )
+    trip_descriptor_type = message_factory.GetMessageClass(
+        pool.FindMessageTypeByName("transit_realtime.TripDescriptor")
+    )
+    stop_update_type = message_factory.GetMessageClass(
+        pool.FindMessageTypeByName("transit_realtime.TripUpdate.StopTimeUpdate")
+    )
     carriage_extension = pool.FindExtensionByName(
         "transit_realtime.carriage_seq_predictive_occupancy"
     )
-    return feed_type, carriage_extension
+    return feed_type, carriage_extension, trip_descriptor_type, stop_update_type
 
 
-FeedMessage, CARRIAGE_PREDICTIVE_OCCUPANCY = _build_feed_type()
+(
+    FeedMessage,
+    CARRIAGE_PREDICTIVE_OCCUPANCY,
+    TripDescriptor,
+    StopTimeUpdate,
+) = _build_feed_type()

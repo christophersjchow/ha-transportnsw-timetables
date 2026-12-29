@@ -1,4 +1,4 @@
-"""Expose a Departures card source sensor for each selected stop."""
+"""Expose one Departures source sensor for each configured journey."""
 
 from __future__ import annotations
 
@@ -6,14 +6,21 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import TransportNSWData
-from .const import ATTRIBUTION, DEPARTURES_VERSION, DOMAIN, FEEDS
+from .const import (
+    ATTRIBUTION,
+    DEPARTURES_VERSION,
+    DOMAIN,
+    FEEDS,
+    CONF_JOURNEY_NAME,
+    SUBENTRY_TYPE_JOURNEY,
+)
 from .coordinator import TransportNSWCoordinator
 
 
@@ -22,52 +29,52 @@ async def async_setup_entry(
     config_entry: ConfigEntry[TransportNSWData],
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up a source sensor for every configured stop."""
-    coordinator = config_entry.runtime_data.coordinator
-    feed = FEEDS[config_entry.data["feed_id"]]
-    async_add_entities(
-        TransportNSWStopSensor(coordinator, stop_id, feed.feed_id)
-        for stop_id in coordinator.stop_ids
-    )
+    """Set up a source sensor for every configured journey."""
+    for subentry in config_entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY):
+        feed_id = subentry.data["feed_id"]
+        coordinator = config_entry.runtime_data.coordinators.get(feed_id)
+        if coordinator is None:
+            continue
+        async_add_entities(
+            [TransportNSWJourneySensor(coordinator, subentry)],
+            config_subentry_id=subentry.subentry_id,
+        )
 
 
-class TransportNSWStopSensor(CoordinatorEntity[TransportNSWCoordinator], SensorEntity):
-    """A stop board in the Departures card source format."""
+class TransportNSWJourneySensor(
+    CoordinatorEntity[TransportNSWCoordinator], SensorEntity
+):
+    """Direct trips from one configured origin to one destination."""
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_has_entity_name = True
     _unrecorded_attributes = frozenset({"departures"})
 
     def __init__(
-        self, coordinator: TransportNSWCoordinator, stop_id: str, feed_id: str
+        self, coordinator: TransportNSWCoordinator, subentry: ConfigSubentry
     ) -> None:
-        """Initialize a stop sensor."""
+        """Initialize a journey sensor."""
         super().__init__(coordinator)
-        self._stop_id = stop_id
-        self._feed_id = feed_id
-        self._attr_unique_id = f"{feed_id}_{stop_id}"
+        self._subentry = subentry
+        self._journey_id = subentry.subentry_id
+        self._feed_id = subentry.data["feed_id"]
+        self._attr_unique_id = subentry.subentry_id
         self._attr_name = "Departures"
-        self._attr_icon = _feed_icon(feed_id)
+        self._attr_icon = _feed_icon(self._feed_id)
 
     @property
     def device_info(self) -> dict[str, Any]:
-        """Group the board sensor under its stop device."""
-        stop = self.coordinator.schedule.stops[self._stop_id]
-        feed = FEEDS[self._feed_id]
+        """Group the sensor under its configured journey."""
         return {
-            "identifiers": {(DOMAIN, f"{self._feed_id}_{self._stop_id}")},
-            "name": stop.name,
-            "manufacturer": feed.name,
+            "identifiers": {(DOMAIN, self._journey_id)},
+            "name": self._subentry.title,
+            "manufacturer": FEEDS[self._feed_id].name,
         }
 
     @property
     def native_value(self) -> datetime | None:
         """Return the next non-cancelled departure estimate."""
-        departures = (
-            self.coordinator.data.get(self._stop_id, [])
-            if self.coordinator.data
-            else []
-        )
+        departures = self._departures
         next_departure = next(
             (item for item in departures if not item.get("cancelled")), None
         )
@@ -77,22 +84,36 @@ class TransportNSWStopSensor(CoordinatorEntity[TransportNSWCoordinator], SensorE
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return departures-card source attributes."""
-        stop = self.coordinator.schedule.stops[self._stop_id]
-        feed = FEEDS[self._feed_id]
-        return {
+        """Return the direct-journey departures-card attributes."""
+        if self.coordinator.schedule is None:
+            return {}
+        origin_id = self._subentry.data["origin_stop_id"]
+        destination_id = self._subentry.data["destination_stop_id"]
+        origin = self.coordinator.schedule.stops[origin_id]
+        destination = self.coordinator.schedule.stops[destination_id]
+        title = self._subentry.title
+        journey_name = self._subentry.data.get(CONF_JOURNEY_NAME, "").strip()
+        attributes = {
             "departures_version": DEPARTURES_VERSION,
-            "stop_name": stop.name,
-            "stop_id": stop.stop_id,
-            "stop_code": stop.code,
+            "stop_name": journey_name or f"{origin.name} → {destination.name}",
+            "stop_id": origin.stop_id,
+            "origin_stop_id": origin_id,
+            "destination_stop_id": destination_id,
             "attribution": ATTRIBUTION,
-            "source": feed.name,
-            "departures": (
-                self.coordinator.data.get(self._stop_id, [])
-                if self.coordinator.data
-                else []
-            ),
+            "source": FEEDS[self._feed_id].name,
+            "journey_name": title,
+            "departures": self._departures,
         }
+        if origin.code:
+            attributes["stop_code"] = origin.code
+        return attributes
+
+    @property
+    def _departures(self) -> list[dict[str, Any]]:
+        """Return this journey's scheduled and live trips."""
+        if self.coordinator.data is None:
+            return []
+        return self.coordinator.data.get(self._journey_id, [])
 
 
 def _feed_icon(feed_id: str) -> str:
@@ -101,7 +122,11 @@ def _feed_icon(feed_id: str) -> str:
         return "mdi:bus"
     if feed_id == "sydneyferries":
         return "mdi:ferry"
-    if feed_id == "parramatta_lightrail":
+    if feed_id in {
+        "sydney_lightrail_innerwest",
+        "sydney_lightrail_cbdandsoutheast",
+        "parramatta_lightrail",
+    }:
         return "mdi:tram"
     if feed_id == "metro":
         return "mdi:subway"
