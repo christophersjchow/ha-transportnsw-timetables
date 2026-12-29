@@ -23,14 +23,18 @@ Choose the matching network for each journey. Sydney Light Rail is split into it
 
 All journeys on the same feed share one coordinator. It requests trip updates and vehicle positions once per minute for that feed, regardless of the number of journeys, and refreshes its cached static timetable every 24 hours. This halves realtime requests compared with the previous 30-second cadence; the trade-off is that displayed realtime data can be up to a minute old. Requests sharing the API key are spaced to stay under TfNSW's five-per-second throttle. Each feed's timetable is cached separately. The last valid timetable remains available if a scheduled refresh fails.
 
+The Trip Planner Departure API supplements platform assignments from the static timetable. Each coordinator requests one station board per distinct journey origin every five minutes (up to 288 additional requests per origin per day), then matches services by line and scheduled time. Static platform data remains available when the live lookup has no match. Departure times and occupancy keep working if the API key lacks Trip Planner API access or the endpoint is unavailable.
+
 The matching vehicle-position feeds are available for buses, Sydney Trains, Metro, ferries, and each supported light-rail network. The integration maps a vehicle's current occupancy to the Departures card's shared labels (empty, low, moderate, high, very_high, full, or unknown). Predictive departure occupancy and per-carriage values from trip updates take precedence when present, especially for trains. If TfNSW does not publish a matching vehicle or occupancy value, the integration omits occupancy rather than estimating it. Vehicle-position access is optional at runtime: if that endpoint rejects the key or is unavailable, departure times continue updating without current-vehicle occupancy.
 
 Add the **Public Transport – Realtime Vehicle Positions** product to the TfNSW API key to receive current occupancy. At the one-minute update interval, using all seven supported feeds makes up to 20,160 realtime requests per day, plus daily schedule refreshes; the default Bronze allowance is 60,000 requests per day. Additional use of the same key also counts against that shared allowance.
 
+The API key also needs access to TfNSW's Trip Planner Departure API to receive live station-board platforms.
+
 ## Requirements
 
 - Home Assistant 2025.3 or later, for config subentries
-- A TfNSW Open Data API key with access to the public transport timetable and realtime feeds. Vehicle-position product access is needed for current-vehicle occupancy.
+- A TfNSW Open Data API key with timetable and realtime feed access. Trip Planner Departure API access is needed for live platform data, and vehicle-position access is needed for current-vehicle occupancy.
 
 Create an API key in your [TfNSW Open Data Hub account](https://opendata.transport.nsw.gov.au/).
 

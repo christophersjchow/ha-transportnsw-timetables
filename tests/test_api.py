@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
 import pytest
@@ -70,6 +72,40 @@ async def test_client_requests_matching_feed_endpoints() -> None:
 
     assert await client.async_get_vehicle_positions() == b"payload"
     assert session.request[0] == "http://mock/v2/gtfs/vehiclepos/sydneytrains"
+
+
+@pytest.mark.asyncio
+async def test_client_requests_departure_board_with_station_and_local_time() -> None:
+    """A station board request uses the TfNSW Trip Planner endpoint and JSON response."""
+    session = _Session(_Response(200))
+    client = TfNSWClient(
+        session, "secret", FEEDS["sydneytrains"], base_url="http://mock/"
+    )
+
+    assert (
+        await client.async_get_departure_board(
+            "215020",
+            datetime(2026, 12, 29, 13, 14, tzinfo=ZoneInfo("Australia/Sydney")),
+        )
+        == b"payload"
+    )
+
+    assert session.request is not None
+    assert session.request[0] == "http://mock/v1/tp/departure_mon"
+    assert session.request[1]["headers"]["Authorization"] == "apikey secret"
+    assert session.request[1]["headers"]["Accept"] == "application/json"
+    assert session.request[1]["params"] == {
+        "outputFormat": "rapidJSON",
+        "coordOutputFormat": "EPSG:4326",
+        "mode": "direct",
+        "type_dm": "stop",
+        "name_dm": "215020",
+        "depArrMacro": "dep",
+        "itdDate": "20261229",
+        "itdTime": "1314",
+        "TfNSWDM": "true",
+    }
+    assert session.request[1]["timeout"].total == 20
 
 
 @pytest.mark.parametrize(

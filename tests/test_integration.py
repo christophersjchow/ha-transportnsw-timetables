@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import zipfile
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
@@ -98,6 +99,10 @@ async def test_setup_entry_creates_direct_journey_sensor(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
             return_value=vehicle_positions_feed(start_date=""),
         ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_departure_board",
+            return_value=b'{"stopEvents": []}',
+        ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -174,6 +179,76 @@ async def test_one_feed_coordinator_serves_multiple_journeys(
     client.async_get_vehicle_positions.assert_awaited_once()
 
 
+async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cache(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Each origin's station board is shared and refreshes on a low-use cadence."""
+    freezer.move_to(now_sydney())
+    board = {
+        "stopEvents": [
+            {
+                "departureTimePlanned": "2026-12-28T09:10:00+11:00",
+                "transportation": {"number": "T9", "destination": {"name": "City"}},
+                "location": {
+                    "disassembledName": "Epping Station, Platform 1",
+                    "properties": {"platform": "1"},
+                },
+            }
+        ]
+    }
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_departure_board = AsyncMock(
+        return_value=json.dumps(board).encode()
+    )
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {
+            "journey-one": Journey("journey-one", "EPP", "PAR"),
+            "journey-two": Journey("journey-two", "EPP", "PAR"),
+        },
+        "platform-board-test",
+        "sydneytrains",
+    )
+
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+
+    assert coordinator.data is not None
+    t9 = next(item for item in coordinator.data["journey-one"] if item["line"] == "T9")
+    assert t9["platform"] == "1"
+    client.async_get_departure_board.assert_awaited_once_with("EPP", now_sydney())
+
+
+async def test_departure_board_access_failure_does_not_hide_departures(
+    hass: HomeAssistant, freezer
+) -> None:
+    """A missing Trip Planner API entitlement leaves timetable sensors available."""
+    freezer.move_to(now_sydney())
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_departure_board = AsyncMock(
+        side_effect=TfNSWApiError("rejected", status=403)
+    )
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "platform-board-denied-test",
+        "sydneytrains",
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.data is not None
+    assert coordinator.data["journey"]
+
+
 async def test_vehicle_position_failure_does_not_hide_departures(
     hass: HomeAssistant,
 ) -> None:
@@ -238,6 +313,10 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
             return_value=empty_realtime_feed(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_departure_board",
+            return_value=b'{"stopEvents": []}',
         ),
         patch(
             "custom_components.transportnsw_timetables.config_flow.GtfsSchedule.from_zip",

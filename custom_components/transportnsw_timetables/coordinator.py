@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
@@ -19,6 +20,8 @@ from homeassistant.util import dt as dt_util
 from .api import TfNSWApiError, TfNSWClient
 from .const import (
     DEFAULT_SCAN_INTERVAL,
+    DEPARTURE_BOARD_REFRESH_INTERVAL,
+    DEPARTURE_BOARD_RETRY_INTERVAL,
     DOMAIN,
     FEEDS,
     SCHEDULE_REFRESH_INTERVAL,
@@ -31,6 +34,7 @@ from .gtfs import (
     parse_trip_updates,
     parse_vehicle_positions,
 )
+from .departure_boards import BoardDeparture, merge_platforms, parse_departure_board
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +60,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self.client = client
         self.feed_name = FEEDS[feed_id].name
         self.journeys = journeys
+        self.origin_stop_ids = {journey.origin_stop_id for journey in journeys.values()}
         self.stop_ids = {
             stop_id
             for journey in journeys.values()
@@ -65,6 +70,9 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self._schedule_loaded_at: datetime | None = None
         self._schedule_retry_after: datetime | None = None
         self._vehicle_positions_retry_after: datetime | None = None
+        self._departure_boards: dict[str, list[BoardDeparture]] = {}
+        self._departure_boards_updated_at: dict[str, datetime] = {}
+        self._departure_boards_retry_after: dict[str, datetime] = {}
         self._store: Store[dict[str, str]] = Store(
             hass, 1, f"{DOMAIN}_{entry_id}_{feed_id}_schedule"
         )
@@ -175,12 +183,72 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                         err,
                     )
 
+        await self._async_refresh_departure_boards(now)
+
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
-        return await self.hass.async_add_executor_job(
+        departures = await self.hass.async_add_executor_job(
             self.schedule.journeys,
             dt_util.now(),
             realtime,
             self.journeys,
             vehicle_occupancy,
         )
+        for journey_id, items in departures.items():
+            origin_stop_id = self.journeys[journey_id].origin_stop_id
+            departures[journey_id] = merge_platforms(
+                items, self._departure_boards.get(origin_stop_id, [])
+            )
+        return departures
+
+    async def _async_refresh_departure_boards(self, now: datetime) -> None:
+        """Refresh one shared station board per distinct journey origin when due."""
+        fetch_board = getattr(self.client, "async_get_departure_board", None)
+        if not callable(fetch_board):
+            return
+        due = []
+        for stop_id in sorted(self.origin_stop_ids):
+            updated_at = self._departure_boards_updated_at.get(stop_id)
+            retry_after = self._departure_boards_retry_after.get(stop_id)
+            if (
+                updated_at is None
+                or now - updated_at >= DEPARTURE_BOARD_REFRESH_INTERVAL
+            ) and (retry_after is None or now >= retry_after):
+                due.append(stop_id)
+        await asyncio.gather(
+            *(self._async_refresh_departure_board(stop_id, now) for stop_id in due)
+        )
+
+    async def _async_refresh_departure_board(self, stop_id: str, now: datetime) -> None:
+        """Fetch and parse one origin's platform assignments, keeping failures optional."""
+        try:
+            payload = await self.client.async_get_departure_board(stop_id, now)
+            board = await self.hass.async_add_executor_job(
+                parse_departure_board, payload
+            )
+        except (TfNSWApiError, ValueError, OSError) as err:
+            self._departure_boards.pop(stop_id, None)
+            self._departure_boards_retry_after[stop_id] = (
+                now + DEPARTURE_BOARD_RETRY_INTERVAL
+            )
+            if isinstance(err, TfNSWApiError) and err.status in {401, 403}:
+                _LOGGER.warning(
+                    "TfNSW departure-board data is unavailable for %s (HTTP %s); "
+                    "check Trip Planner API access. Departures continue without "
+                    "live platform data.",
+                    self.feed_name,
+                    err.status,
+                )
+            else:
+                _LOGGER.warning(
+                    "Could not refresh the TfNSW departure board for %s at origin "
+                    "stop %s; departures continue without live platform data: %s",
+                    self.feed_name,
+                    stop_id,
+                    err,
+                )
+            return
+
+        self._departure_boards[stop_id] = board
+        self._departure_boards_updated_at[stop_id] = now
+        self._departure_boards_retry_after.pop(stop_id, None)

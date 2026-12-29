@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import API_BASE_URL, FeedDefinition
+
+_SYDNEY = ZoneInfo("Australia/Sydney")
 
 
 class TfNSWApiError(Exception):
@@ -59,14 +63,23 @@ class TfNSWClient:
             "Accept": "application/octet-stream",
         }
 
-    async def _get(self, path: str) -> bytes:
-        """Return a binary TfNSW response."""
+    async def _get(
+        self,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        accept: str = "application/octet-stream",
+        timeout: int = 120,
+    ) -> bytes:
+        """Return a TfNSW response body."""
         await self._rate_limiter.async_acquire()
+        headers = {**self._headers, "Accept": accept}
         try:
             async with self._session.get(
                 f"{self._base_url}{path}",
-                headers=self._headers,
-                timeout=ClientTimeout(total=120),
+                headers=headers,
+                params=params,
+                timeout=ClientTimeout(total=timeout),
             ) as response:
                 if response.status in (401, 403):
                     raise TfNSWApiError(
@@ -94,3 +107,23 @@ class TfNSWClient:
     async def async_get_vehicle_positions(self) -> bytes:
         """Fetch the selected feed's GTFS Realtime vehicle-position feed."""
         return await self._get(self._feed.vehicle_positions_path)
+
+    async def async_get_departure_board(self, stop_id: str, when: datetime) -> bytes:
+        """Fetch a station departure board to supplement live platform assignments."""
+        local_when = when.astimezone(_SYDNEY)
+        return await self._get(
+            "/v1/tp/departure_mon",
+            params={
+                "outputFormat": "rapidJSON",
+                "coordOutputFormat": "EPSG:4326",
+                "mode": "direct",
+                "type_dm": "stop",
+                "name_dm": stop_id,
+                "depArrMacro": "dep",
+                "itdDate": local_when.strftime("%Y%m%d"),
+                "itdTime": local_when.strftime("%H%M"),
+                "TfNSWDM": "true",
+            },
+            accept="application/json",
+            timeout=20,
+        )

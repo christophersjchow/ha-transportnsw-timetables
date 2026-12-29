@@ -82,6 +82,8 @@ FEEDS: dict[str, FeedDefinition] = {
 }
 
 DEFAULT_SCAN_INTERVAL = timedelta(minutes=1)
+DEPARTURE_BOARD_REFRESH_INTERVAL = timedelta(minutes=5)
+DEPARTURE_BOARD_RETRY_INTERVAL = timedelta(minutes=15)
 VEHICLE_POSITIONS_RETRY_INTERVAL = timedelta(minutes=5)
 SCHEDULE_REFRESH_INTERVAL = timedelta(hours=24)
 SCHEDULE_RETRY_INTERVAL = timedelta(hours=1)
