@@ -73,12 +73,59 @@ def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
     return board
 
 
+def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
+    """Resolve a GTFS station name to the Trip Planner API's stop ID."""
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise ValueError("TfNSW stop-finder response is not valid JSON") from err
+    if not isinstance(document, dict) or not isinstance(
+        document.get("locations"), list
+    ):
+        raise ValueError("TfNSW stop-finder response is missing locations")
+
+    stops = [
+        location
+        for location in document["locations"]
+        if isinstance(location, dict)
+        and location.get("type") == "stop"
+        and isinstance(location.get("id"), (str, int))
+        and str(location["id"]).strip()
+    ]
+    if not stops:
+        return None
+
+    query = _normalized_name(stop_name)
+    exact = [
+        location
+        for location in stops
+        if any(
+            _normalized_name(location.get(key, "")) == query
+            for key in ("name", "disassembledName")
+            if isinstance(location.get(key), str)
+        )
+    ]
+    if len(exact) == 1:
+        return str(exact[0]["id"])
+
+    best = [location for location in stops if location.get("isBest") is True]
+    if len(best) == 1:
+        return str(best[0]["id"])
+    if len(stops) == 1:
+        return str(stops[0]["id"])
+    return None
+
+
 def merge_platforms(
     departures: list[dict[str, Any]], board: list[BoardDeparture]
 ) -> list[dict[str, Any]]:
     """Attach an unambiguous live station-board platform to each scheduled trip."""
     if not board:
-        return departures
+        if not any(
+            item.get("mode") == "bus" and item.get("platform")
+            for item in departures
+        ):
+            return departures
 
     by_line: dict[str, list[BoardDeparture]] = {}
     for event in board:
@@ -87,6 +134,12 @@ def merge_platforms(
     enriched: list[dict[str, Any]] = []
     for departure in departures:
         item = dict(departure)
+        if item.get("mode") == "bus":
+            # TfNSW reports bus stands using the API's generic platform field;
+            # the card should not present those as bus platforms.
+            item.pop("platform", None)
+            enriched.append(item)
+            continue
         line = item.get("line")
         scheduled = _datetime(item.get("scheduled"))
         if isinstance(line, str) and scheduled is not None:
@@ -118,6 +171,11 @@ def _datetime(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.replace(tzinfo=_SYDNEY) if parsed.tzinfo is None else parsed
+
+
+def _normalized_name(value: str) -> str:
+    """Ignore whitespace and punctuation when comparing station labels."""
+    return re.sub(r"[^\w]", "", value.casefold())
 
 
 def _platform(location: dict[str, Any]) -> str:

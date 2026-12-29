@@ -83,7 +83,7 @@
       },
       "journey_review": {
         "title": "Review your journey",
-        "description": "{journey_name}\nMode: {feed}\nBoard at: {origin}\nGet off at: {destination}\nAdd it now or choose a step to change.",
+        "description": "{journey_name}\nMode: {feed}\nBoard at: {origin}\nGet off at: {destination}\nThis sensor shows all direct trips in this network between these stops, including different route numbers when available.\nAdd it now or choose a step to change.",
         "menu_options": {
           "finish_journey": "Add this journey",
           "destination_search": "Change destination",

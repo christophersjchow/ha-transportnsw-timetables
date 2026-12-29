@@ -53,6 +53,18 @@ class _Session:
         return self.response
 
 
+class _QueueSession:
+    """A session fake that returns successive bodies for a multi-step lookup."""
+
+    def __init__(self, responses: list[_Response]) -> None:
+        self.responses = responses
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+
+    def get(self, url: str, **kwargs: Any) -> _Response:
+        self.requests.append((url, kwargs))
+        return self.responses.pop(0)
+
+
 @pytest.mark.asyncio
 async def test_client_requests_matching_feed_endpoints() -> None:
     """The schedule and realtime paths use the chosen feed and API key."""
@@ -76,36 +88,60 @@ async def test_client_requests_matching_feed_endpoints() -> None:
 
 @pytest.mark.asyncio
 async def test_client_requests_departure_board_with_station_and_local_time() -> None:
-    """A station board request uses the TfNSW Trip Planner endpoint and JSON response."""
-    session = _Session(_Response(200))
+    """A GTFS stop name resolves to the Trip Planner ID before querying its board."""
+    session = _QueueSession(
+        [
+            _Response(
+                200,
+                b'{"locations":[{"id":"10101229","name":"Parramatta Station, Parramatta",'
+                b'"disassembledName":"Parramatta Station","type":"stop","isBest":true}]}',
+            ),
+            _Response(200),
+        ]
+    )
     client = TfNSWClient(
         session, "secret", FEEDS["sydneytrains"], base_url="http://mock/"
     )
 
     assert (
         await client.async_get_departure_board(
-            "215020",
+            "Parramatta Station",
             datetime(2026, 12, 29, 13, 14, tzinfo=ZoneInfo("Australia/Sydney")),
         )
         == b"payload"
     )
 
-    assert session.request is not None
-    assert session.request[0] == "http://mock/v1/tp/departure_mon"
-    assert session.request[1]["headers"]["Authorization"] == "apikey secret"
-    assert session.request[1]["headers"]["Accept"] == "application/json"
-    assert session.request[1]["params"] == {
+    assert session.requests[0][0] == "http://mock/v1/tp/stop_finder"
+    assert session.requests[0][1]["params"] == {
+        "outputFormat": "rapidJSON",
+        "type_sf": "stop",
+        "name_sf": "Parramatta Station",
+        "coordOutputFormat": "EPSG:4326",
+        "anyMaxSizeHitList": "10",
+        "TfNSWSF": "true",
+    }
+    assert session.requests[1][0] == "http://mock/v1/tp/departure_mon"
+    assert session.requests[1][1]["headers"]["Authorization"] == "apikey secret"
+    assert session.requests[1][1]["headers"]["Accept"] == "application/json"
+    assert session.requests[1][1]["params"] == {
         "outputFormat": "rapidJSON",
         "coordOutputFormat": "EPSG:4326",
         "mode": "direct",
         "type_dm": "stop",
-        "name_dm": "215020",
+        "name_dm": "10101229",
         "depArrMacro": "dep",
         "itdDate": "20261229",
         "itdTime": "1314",
         "TfNSWDM": "true",
     }
-    assert session.request[1]["timeout"].total == 20
+    assert session.requests[1][1]["timeout"].total == 20
+
+    await client.async_get_departure_board(
+        "Parramatta Station",
+        datetime(2026, 12, 29, 13, 19, tzinfo=ZoneInfo("Australia/Sydney")),
+    )
+    assert len(session.requests) == 3
+    assert session.requests[2][1]["params"]["name_dm"] == "10101229"
 
 
 @pytest.mark.parametrize(

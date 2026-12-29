@@ -12,6 +12,7 @@ from custom_components.transportnsw_timetables.departure_boards import (
     BoardDeparture,
     merge_platforms,
     parse_departure_board,
+    parse_stop_finder,
 )
 
 
@@ -104,6 +105,49 @@ def test_parse_departure_board_rejects_invalid_json_or_shape() -> None:
     assert parse_departure_board(b'{"stopEvents": []}') == []
 
 
+def test_parse_stop_finder_prefers_an_exact_stop_match_over_other_results() -> None:
+    """A Trip Planner stop ID differs from the separate GTFS station ID."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "215020",
+                    "name": "Parramatta Interchange",
+                    "type": "stop",
+                    "isBest": True,
+                },
+                {
+                    "id": "10101229",
+                    "name": "Parramatta Station, Parramatta",
+                    "disassembledName": "Parramatta Station",
+                    "type": "stop",
+                },
+                {"id": "platform-1", "name": "Platform 1", "type": "platform"},
+            ]
+        }
+    ).encode()
+
+    assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
+
+
+def test_parse_stop_finder_uses_best_match_when_station_label_differs() -> None:
+    """The API's best-match flag handles a station name with a suburb suffix."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "10101229",
+                    "name": "Parramatta Station, Parramatta",
+                    "type": "stop",
+                    "isBest": True,
+                }
+            ]
+        }
+    ).encode()
+
+    assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
+
+
 def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None:
     """The closest matching board event updates a trip without guessing between platforms."""
     departures = [
@@ -164,3 +208,36 @@ def test_merge_platforms_with_no_board_leaves_departures_unchanged() -> None:
     departures = [{"line": "T1", "platform": "1"}]
 
     assert merge_platforms(departures, []) is departures
+
+
+def test_merge_platforms_removes_bus_stands_without_board_data() -> None:
+    """Generic bus stand codes are not exposed as platform values."""
+    departures = [
+        {"line": "550", "mode": "bus", "platform": "X1"},
+        {"line": "T1", "mode": "train", "platform": "1"},
+    ]
+
+    actual = merge_platforms(departures, [])
+
+    assert [item.get("platform") for item in actual] == [None, "1"]
+
+
+def test_merge_platforms_does_not_add_a_bus_stand_from_live_board() -> None:
+    """A departure board's generic platform field is ignored for bus routes."""
+    departures = [
+        {
+            "line": "550",
+            "mode": "bus",
+            "scheduled": "2026-12-29T13:14:00+11:00",
+        }
+    ]
+    board = [
+        BoardDeparture(
+            "550",
+            "Macquarie Park",
+            datetime(2026, 12, 29, 13, 14, tzinfo=ZoneInfo("Australia/Sydney")),
+            "X1",
+        )
+    ]
+
+    assert "platform" not in merge_platforms(departures, board)[0]

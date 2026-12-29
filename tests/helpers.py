@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from custom_components.transportnsw_timetables.tfnsw_realtime import FeedMessage
 
 
-def schedule_bundle() -> bytes:
+def schedule_bundle(*, include_route_625: bool = False) -> bytes:
     """Build a small schedule with station/platform and multiple transport modes."""
     tables = {
         "agency.txt": [
@@ -124,16 +124,35 @@ def schedule_bundle() -> bytes:
             }
         ],
     }
-    for index, (route, time_value, arrival_value) in enumerate(
-        (
+    if include_route_625:
+        tables["routes.txt"].append(
+            {
+                "route_id": "625",
+                "route_short_name": "625",
+                "route_long_name": "Parramatta to Pennant Hills",
+                "route_type": "700",
+                "route_color": "00B5EF",
+            }
+        )
+        tables["trips.txt"].append(
+            {
+                "route_id": "625",
+                "service_id": "WEEK",
+                "trip_id": "TRIP_625",
+                "trip_headsign": "Parramatta Station",
+            }
+        )
+
+    route_times = [
             ("T9", "09:10:00", "10:00:00"),
             ("M1", "09:20:00", "10:10:00"),
             ("550", "09:30:00", "10:20:00"),
             ("F1", "09:40:00", "10:30:00"),
             ("L4", "09:50:00", "10:40:00"),
-        ),
-        1,
-    ):
+        ]
+    if include_route_625:
+        route_times.append(("625", "09:35:00", "10:25:00"))
+    for index, (route, time_value, arrival_value) in enumerate(route_times, 1):
         if route == "T9":
             tables["stop_times.txt"].append(
                 {

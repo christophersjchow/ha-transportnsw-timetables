@@ -372,6 +372,21 @@ def test_journeys_map_modes_and_order_by_estimated_departure() -> None:
     assert actual[0]["realtime"] is False
 
 
+def test_journeys_include_multiple_routes_between_the_same_stops() -> None:
+    """One configured origin/destination pair includes every route that serves it."""
+    schedule = GtfsSchedule.from_zip(
+        schedule_bundle(include_route_625=True), {"EPP", "PAR"}
+    )
+    journey = {"commute": Journey("commute", "EPP", "PAR")}
+
+    actual = schedule.journeys(now_sydney(), {}, journey)["commute"]
+    bus_options = [item for item in actual if item["mode"] == "bus"]
+
+    assert [item["line"] for item in bus_options] == ["550", "625"]
+    assert {item["headsign"] for item in bus_options} == {"Parramatta Station"}
+    assert {item["origin"] for item in bus_options} == {"Epping Station"}
+
+
 def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
     """A trip qualifies only when it reaches the destination after the origin."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})

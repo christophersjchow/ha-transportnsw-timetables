@@ -220,7 +220,9 @@ async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cach
     assert coordinator.data is not None
     t9 = next(item for item in coordinator.data["journey-one"] if item["line"] == "T9")
     assert t9["platform"] == "1"
-    client.async_get_departure_board.assert_awaited_once_with("EPP", now_sydney())
+    client.async_get_departure_board.assert_awaited_once_with(
+        "Epping Station", now_sydney()
+    )
 
 
 async def test_departure_board_access_failure_does_not_hide_departures(
@@ -247,6 +249,29 @@ async def test_departure_board_access_failure_does_not_hide_departures(
 
     assert coordinator.data is not None
     assert coordinator.data["journey"]
+
+
+async def test_bus_feed_skips_station_board_requests(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Bus stands are neither needed nor requested as platform metadata."""
+    freezer.move_to(now_sydney())
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    client.async_get_departure_board = AsyncMock(return_value=b'{"stopEvents": []}')
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "bus-board-skip-test",
+        "buses",
+    )
+
+    await coordinator.async_refresh()
+
+    client.async_get_departure_board.assert_not_awaited()
 
 
 async def test_vehicle_position_failure_does_not_hide_departures(

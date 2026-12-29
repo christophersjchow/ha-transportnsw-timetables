@@ -23,7 +23,7 @@ Choose the matching network for each journey. Sydney Light Rail is split into it
 
 All journeys on the same feed share one coordinator. It requests trip updates and vehicle positions once per minute for that feed, regardless of the number of journeys, and refreshes its cached static timetable every 24 hours. This halves realtime requests compared with the previous 30-second cadence; the trade-off is that displayed realtime data can be up to a minute old. Requests sharing the API key are spaced to stay under TfNSW's five-per-second throttle. Each feed's timetable is cached separately. The last valid timetable remains available if a scheduled refresh fails.
 
-The Trip Planner Departure API supplements platform assignments from the static timetable. Each coordinator requests one station board per distinct journey origin every five minutes (up to 288 additional requests per origin per day), then matches services by line and scheduled time. Static platform data remains available when the live lookup has no match. Departure times and occupancy keep working if the API key lacks Trip Planner API access or the endpoint is unavailable.
+The Trip Planner Departure API supplements platform assignments from the static timetable. GTFS station IDs are different from Trip Planner IDs, so the integration resolves each origin name through Stop Finder once per coordinator, then requests one station board per distinct origin every five minutes (up to 288 board requests per origin per day). It matches services by line and scheduled time. Bus feeds skip station-board lookups and bus stand values are omitted. Static platform data remains available when the live lookup has no match. Departure times and occupancy keep working if the API key lacks Trip Planner API access or the endpoint is unavailable.
 
 The matching vehicle-position feeds are available for buses, Sydney Trains, Metro, ferries, and each supported light-rail network. The integration maps a vehicle's current occupancy to the Departures card's shared labels (empty, low, moderate, high, very_high, full, or unknown). Predictive departure occupancy and per-carriage values from trip updates take precedence when present, especially for trains. If TfNSW does not publish a matching vehicle or occupancy value, the integration omits occupancy rather than estimating it. Vehicle-position access is optional at runtime: if that endpoint rejects the key or is unavailable, departure times continue updating without current-vehicle occupancy.
 
@@ -48,6 +48,8 @@ Create an API key in your [TfNSW Open Data Hub account](https://opendata.transpo
 6. Add the resulting sensors to the [Departures card](https://github.com/christophersjchow/departures-card).
 
 The station search matches names, stop codes, and GTFS IDs. It shows at most 100 matching stations at a time. The integration checks that the selected feed contains at least one scheduled service calling at both stops in the right order.
+
+One journey is an origin and destination pair, not one route number. The sensor includes all direct services in that feed between the selected stops, so buses 550 and 625 can appear together when both serve that pair. This applies to other feeds too. It does not plan transfers between routes.
 
 ## Sensors
 

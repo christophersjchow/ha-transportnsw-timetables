@@ -59,6 +59,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         )
         self.client = client
         self.feed_name = FEEDS[feed_id].name
+        self.feed_id = feed_id
         self.journeys = journeys
         self.origin_stop_ids = {journey.origin_stop_id for journey in journeys.values()}
         self.stop_ids = {
@@ -203,6 +204,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
 
     async def _async_refresh_departure_boards(self, now: datetime) -> None:
         """Refresh one shared station board per distinct journey origin when due."""
+        if self.feed_id == "buses":
+            return
         fetch_board = getattr(self.client, "async_get_departure_board", None)
         if not callable(fetch_board):
             return
@@ -222,7 +225,10 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
     async def _async_refresh_departure_board(self, stop_id: str, now: datetime) -> None:
         """Fetch and parse one origin's platform assignments, keeping failures optional."""
         try:
-            payload = await self.client.async_get_departure_board(stop_id, now)
+            if self.schedule is None or stop_id not in self.schedule.stops:
+                return
+            stop_name = self.schedule.stops[stop_id].name
+            payload = await self.client.async_get_departure_board(stop_name, now)
             board = await self.hass.async_add_executor_job(
                 parse_departure_board, payload
             )

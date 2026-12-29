@@ -1,6 +1,6 @@
 # Home Assistant harness
 
-This runs an isolated Home Assistant container with synthetic Departures sensors for trains, metro, buses, ferries and light rail. The examples include delays, an eight-car train, carriage occupancy, ferry decks and multiple trips. The integration source is mounted read-only so changes can be loaded by restarting this test container.
+This runs an isolated Home Assistant container with synthetic Departures sensors for trains, metro, buses, ferries and light rail. The examples include delays, an eight-car train, carriage occupancy, ferry decks, multiple trips, and routes 550 and 625 departing the same stop for Parramatta. The integration source is mounted read-only so changes can be loaded by restarting this test container.
 
 The synthetic sensors let you check card layout without sending live requests or storing an API key. The repository's pytest suite separately loads the real integration inside Home Assistant's test fixtures and checks config flow, schedule parsing and realtime handling.
 

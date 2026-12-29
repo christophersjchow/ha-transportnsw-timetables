@@ -40,13 +40,14 @@ template:
         state: "{{ (now() + timedelta(minutes=5)).isoformat() }}"
         attributes:
           departures_version: 2
-          stop_name: Epping Station, Beecroft Road
-          stop_id: BUS_EPP
+          stop_name: Pennant Hills Rd Opp Cumberland High School
+          stop_id: "211847"
           attribution: Transport for NSW
           departures: >-
             {% set t = now() %}
             {{ [
-              {"id": "harness:550:1", "line": "550", "mode": "bus", "headsign": "Macquarie Park", "scheduled": (t + timedelta(minutes=5)).isoformat(), "estimated": (t + timedelta(minutes=5)).isoformat(), "realtime": false, "color": "#00B5EF"},
+              {"id": "harness:550:1", "line": "550", "mode": "bus", "headsign": "Parramatta Station", "scheduled": (t + timedelta(minutes=5)).isoformat(), "estimated": (t + timedelta(minutes=5)).isoformat(), "realtime": false, "color": "#00B5EF"},
+              {"id": "harness:625:2", "line": "625", "mode": "bus", "headsign": "Parramatta Station", "scheduled": (t + timedelta(minutes=14)).isoformat(), "estimated": (t + timedelta(minutes=14)).isoformat(), "realtime": false, "color": "#00B5EF"},
               {"id": "harness:290:2", "line": "290", "mode": "bus", "headsign": "City QVB", "scheduled": (t + timedelta(minutes=17)).isoformat(), "estimated": (t + timedelta(minutes=18)).isoformat(), "realtime": true, "delay": 60, "color": "#00B5EF"},
               {"id": "harness:715:3", "line": "715", "mode": "bus", "headsign": "Carlingford Court", "scheduled": (t + timedelta(minutes=29)).isoformat(), "estimated": (t + timedelta(minutes=29)).isoformat(), "realtime": false, "color": "#00B5EF"}
             ] | to_json }}

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .const import API_BASE_URL, FeedDefinition
+from .departure_boards import parse_stop_finder
 
 _SYDNEY = ZoneInfo("Australia/Sydney")
 
@@ -58,6 +59,7 @@ class TfNSWClient:
         self._feed = feed
         self._base_url = base_url.rstrip("/")
         self._rate_limiter = rate_limiter or TfNSWRateLimiter()
+        self._departure_stop_ids: dict[str, str] = {}
         self._headers = {
             "Authorization": f"apikey {api_key}",
             "Accept": "application/octet-stream",
@@ -108,8 +110,33 @@ class TfNSWClient:
         """Fetch the selected feed's GTFS Realtime vehicle-position feed."""
         return await self._get(self._feed.vehicle_positions_path)
 
-    async def async_get_departure_board(self, stop_id: str, when: datetime) -> bytes:
-        """Fetch a station departure board to supplement live platform assignments."""
+    async def async_get_departure_board(
+        self, stop_name: str, when: datetime
+    ) -> bytes:
+        """Fetch a station board after resolving its GTFS name to a Trip Planner ID."""
+        cache_key = stop_name.strip().casefold()
+        stop_id = self._departure_stop_ids.get(cache_key)
+        if stop_id is None:
+            finder_payload = await self._get(
+                "/v1/tp/stop_finder",
+                params={
+                    "outputFormat": "rapidJSON",
+                    "type_sf": "stop",
+                    "name_sf": stop_name,
+                    "coordOutputFormat": "EPSG:4326",
+                    "anyMaxSizeHitList": "10",
+                    "TfNSWSF": "true",
+                },
+                accept="application/json",
+                timeout=20,
+            )
+            stop_id = parse_stop_finder(finder_payload, stop_name)
+            if stop_id is None:
+                raise TfNSWApiError(
+                    f"Could not resolve station {stop_name!r} in TfNSW Stop Finder"
+                )
+            self._departure_stop_ids[cache_key] = stop_id
+
         local_when = when.astimezone(_SYDNEY)
         return await self._get(
             "/v1/tp/departure_mon",
