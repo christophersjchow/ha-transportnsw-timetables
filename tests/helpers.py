@@ -28,7 +28,6 @@ class ScriptedResponse:
 
     payload: bytes | Exception
     gate: asyncio.Event | None = None
-    started: asyncio.Event | None = None
 
 
 @dataclass
@@ -78,8 +77,6 @@ class ScriptedFeedClient:
         """Record, optionally block, then return or raise the endpoint result."""
         self.recorder.record(FeedRequest(self.feed_id, endpoint, arguments))
         response = self.responses[endpoint]
-        if response.started is not None:
-            response.started.set()
         if response.gate is not None:
             await response.gate.wait()
         if isinstance(response.payload, Exception):

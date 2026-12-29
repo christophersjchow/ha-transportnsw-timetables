@@ -8,11 +8,12 @@ python -m tests.profile_offline
 ```
 
 The command has no network access or live API key. It prints JSON measurements
-for 100, 500 and 1,000 trips per route across train, metro and bus route types.
-The fixtures include four configured journeys, a repeated boarding stop,
-grouped destination stands and a same-vehicle block continuation. Static
-measurements include median archive parse time, four-journey query time, peak
-tracemalloc memory and event-loop delay while parsing in a worker thread.
+for 100, 500 and 1,000 trips on one synthetic bus route. A separate fixture
+measures four configured journeys across train, metro and bus route types with
+100 trips per route, repeated boarding stops and grouped destination stands.
+Another fixture covers a same-vehicle block continuation. Static measurements
+include median archive parse time, query time, peak tracemalloc memory and
+event-loop delay while parsing in a worker thread.
 
 The Home Assistant profile uses a scripted client with synthetic GTFS ZIP,
 protobuf and departure-board bytes. It reports request counts and elapsed time
@@ -21,6 +22,12 @@ also reports time to the first sensor with departures, time to a departure with
 platform enrichment, and maximum event-loop delay during cold setup. Request
 counts and published attributes are deterministic assertions. Wall-clock
 measurements are diagnostic and should only be compared on the same machine.
+Currently, Home Assistant does not expose the sensors until the initial
+coordinator refresh has completed, including optional enrichment. The first
+usable and enriched timings can therefore both equal total setup time. They are
+upper-bound observations of the current startup path, not separate readiness
+milestones; publishing scheduled departures before optional data lands is a
+later coordinator change.
 
 The existing integration-wide coverage baseline is 89% across every runtime
 module. CI keeps the parser/client group at 95% or higher and separately checks
