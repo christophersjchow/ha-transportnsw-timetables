@@ -74,6 +74,23 @@ def test_parse_departure_board_reads_platform_and_ignores_incomplete_events() ->
     ]
 
 
+@pytest.mark.parametrize(
+    ("api_line", "expected"),
+    [
+        ("T1 North Shore & Western Line", "T1"),
+        ("M1 Metro North West & Bankstown Line", "M1"),
+        ("550", "550"),
+    ],
+)
+def test_parse_departure_board_normalizes_route_name_to_line_code(
+    api_line: str, expected: str
+) -> None:
+    """Trip Planner long names match the timetable's route short name."""
+    event = _event(api_line, "2026-12-29T13:14:00+11:00", "6")
+
+    assert parse_departure_board(json.dumps({"stopEvents": [event]}).encode())[0].line == expected
+
+
 def test_parse_departure_board_falls_back_to_platform_in_location_name() -> None:
     """A location label still supplies its platform when properties omit it."""
     event = _event("M1", "2026-12-29T13:14:00+11:00", "6")
