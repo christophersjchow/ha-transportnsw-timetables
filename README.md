@@ -5,7 +5,7 @@
 [![HACS](https://img.shields.io/badge/HACS-Custom%20integration-41BDF5.svg)](https://www.hacs.xyz/)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/christophersjchow)
 
-A Home Assistant custom integration for direct public transport trips in New South Wales. Add one TfNSW API key, then configure as many origin-to-destination journeys as you need. Each journey selects its own transport feed, so it only shows trips that call at the origin and then the destination on that mode's network.
+A Home Assistant custom integration for direct public transport trips in New South Wales. Add one TfNSW API key, then configure as many journeys as you need. Each journey selects its own transport feed, boarding stop, and destination place. One destination can cover multiple GTFS stop IDs, so route options that arrive at different stands or platforms can appear together.
 
 The integration matches static GTFS timetables with GTFS Realtime updates and exposes one [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md) sensor per journey. It shows direct services and does not calculate transfers.
 
@@ -43,20 +43,20 @@ Create an API key in your [TfNSW Open Data Hub account](https://opendata.transpo
 1. In Home Assistant, open **Settings → Marketplace** and add christophersjchow/ha-transportnsw-timetables as a custom integration repository.
 2. Install **Transport NSW Timetables** and restart Home Assistant.
 3. Add the integration from **Settings → Devices & services**. Enter your API key and choose the feed for your first journey.
-4. Search for and select an origin and destination in that feed. You can add an optional journey name, such as “To Parramatta Station”.
+4. Search for and select an origin and destination place in that feed. If the timetable lists several stands, platforms, wharves, or bays for a place, they are grouped together. You can add an optional journey name, such as “To Parramatta Station”.
 5. Open the integration entry and choose **Add journey** for every additional origin and destination. The saved API key is reused; select a feed separately for each journey.
 6. Add the resulting sensors to the [Departures card](https://github.com/christophersjchow/departures-card).
 
-The station search matches names, stop codes, and GTFS IDs. It shows at most 100 matching stations at a time. The integration checks that the selected feed contains at least one scheduled service calling at both stops in the right order.
+The stop search matches names, stop codes, and GTFS IDs. It shows at most 100 matching stops at a time. The integration checks that the selected feed contains at least one scheduled service calling at the boarding stop and then at one of the selected destination's stops.
 
-One journey is an origin and destination pair, not one route number. The sensor includes all direct services in that feed between the selected stops, so buses 550 and 625 can appear together when both serve that pair. This applies to other feeds too. It does not plan transfers between routes.
+One journey is a boarding stop and destination place, not one route number. The destination can include multiple GTFS stop IDs when a station, bus interchange, or ferry location is listed as separate stands, platforms, or wharves. The sensor includes every direct service in that feed that reaches any of those stops. For example, buses 550 and 625 from stop `211847` to Parramatta Station can appear together even when the timetable assigns them different stands. The same matching works for other transport modes. It does not plan transfers between routes.
 
 ## Sensors
 
 Each configured journey creates a timestamp sensor with:
 
 - departures_version: 2
-- Origin and destination IDs, attribution, and journey name
+- Boarding stop and destination place IDs, attribution, and journey name
 - An ordered list of matching direct trips, with line, mode, trip origin, destination, scheduled and estimated departure times, platform, line colour, delay, cancellation, and occupancy when available
 - Scheduled and estimated destination arrival times as additional attributes on each trip
 

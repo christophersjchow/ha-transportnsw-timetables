@@ -65,7 +65,10 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self.stop_ids = {
             stop_id
             for journey in journeys.values()
-            for stop_id in (journey.origin_stop_id, journey.destination_stop_id)
+            for stop_id in (
+                journey.origin_stop_id,
+                *journey.all_destination_stop_ids,
+            )
         }
         self.schedule: GtfsSchedule | None = None
         self._schedule_loaded_at: datetime | None = None

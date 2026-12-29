@@ -18,6 +18,8 @@ from .const import (
     DEPARTURES_VERSION,
     DOMAIN,
     FEEDS,
+    CONF_DESTINATION_NAME,
+    CONF_DESTINATION_STOP_IDS,
     CONF_JOURNEY_NAME,
     SUBENTRY_TYPE_JOURNEY,
 )
@@ -91,14 +93,24 @@ class TransportNSWJourneySensor(
         destination_id = self._subentry.data["destination_stop_id"]
         origin = self.coordinator.schedule.stops[origin_id]
         destination = self.coordinator.schedule.stops[destination_id]
+        destination_name = self._subentry.data.get(
+            CONF_DESTINATION_NAME, destination.name
+        )
+        destination_ids = self._subentry.data.get(
+            CONF_DESTINATION_STOP_IDS, [destination_id]
+        )
+        if not isinstance(destination_ids, (list, tuple)):
+            destination_ids = [destination_id]
         title = self._subentry.title
         journey_name = self._subentry.data.get(CONF_JOURNEY_NAME, "").strip()
         attributes = {
             "departures_version": DEPARTURES_VERSION,
-            "stop_name": journey_name or f"{origin.name} → {destination.name}",
+            "stop_name": journey_name or f"{origin.name} → {destination_name}",
             "stop_id": origin.stop_id,
             "origin_stop_id": origin_id,
             "destination_stop_id": destination_id,
+            "destination_stop_ids": list(destination_ids),
+            "destination_name": destination_name,
             "attribution": ATTRIBUTION,
             "source": FEEDS[self._feed_id].name,
             "journey_name": title,

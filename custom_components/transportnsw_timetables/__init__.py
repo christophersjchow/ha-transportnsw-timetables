@@ -16,7 +16,9 @@ from homeassistant.helpers import entity_registry as er
 from .api import TfNSWClient, TfNSWRateLimiter
 from .const import (
     CONF_API_KEY,
+    CONF_DESTINATION_NAME,
     CONF_DESTINATION_STOP_ID,
+    CONF_DESTINATION_STOP_IDS,
     CONF_FEED_ID,
     CONF_ORIGIN_STOP_ID,
     DOMAIN,
@@ -48,10 +50,19 @@ async def async_setup_entry(
     journeys_by_feed: dict[str, dict[str, Journey]] = {}
     for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY):
         feed_id = subentry.data[CONF_FEED_ID]
+        destination_stop_ids = subentry.data.get(CONF_DESTINATION_STOP_IDS, [])
+        if not isinstance(destination_stop_ids, (list, tuple)):
+            destination_stop_ids = []
         journeys_by_feed.setdefault(feed_id, {})[subentry.subentry_id] = Journey(
             journey_id=subentry.subentry_id,
             origin_stop_id=subentry.data[CONF_ORIGIN_STOP_ID],
             destination_stop_id=subentry.data[CONF_DESTINATION_STOP_ID],
+            destination_stop_ids=tuple(
+                stop_id
+                for stop_id in destination_stop_ids
+                if isinstance(stop_id, str) and stop_id
+            ),
+            destination_name=subentry.data.get(CONF_DESTINATION_NAME, ""),
         )
 
     coordinators: dict[str, TransportNSWCoordinator] = {}

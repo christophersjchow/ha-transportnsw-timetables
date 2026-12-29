@@ -11,7 +11,12 @@ from zoneinfo import ZoneInfo
 from custom_components.transportnsw_timetables.tfnsw_realtime import FeedMessage
 
 
-def schedule_bundle(*, include_route_625: bool = False) -> bytes:
+def schedule_bundle(
+    *,
+    include_route_625: bool = False,
+    separate_bus_stands: bool = False,
+    separate_bus_origin: bool = False,
+) -> bytes:
     """Build a small schedule with station/platform and multiple transport modes."""
     tables = {
         "agency.txt": [
@@ -124,6 +129,38 @@ def schedule_bundle(*, include_route_625: bool = False) -> bytes:
             }
         ],
     }
+    if separate_bus_stands:
+        tables["stops.txt"].extend(
+            [
+                {
+                    "stop_id": "PAR_A1",
+                    "stop_name": "Parramatta Station, Stand A1",
+                    "stop_code": "",
+                    "platform_code": "",
+                    "parent_station": "",
+                    "location_type": "0",
+                },
+                {
+                    "stop_id": "PAR_A2",
+                    "stop_name": "Parramatta Station, Stand A2",
+                    "stop_code": "",
+                    "platform_code": "",
+                    "parent_station": "",
+                    "location_type": "0",
+                },
+            ]
+        )
+    if separate_bus_origin:
+        tables["stops.txt"].append(
+            {
+                "stop_id": "211847",
+                "stop_name": "Pennant Hills Rd opp Cumberland High School",
+                "stop_code": "",
+                "platform_code": "",
+                "parent_station": "",
+                "location_type": "0",
+            }
+        )
     if include_route_625:
         tables["routes.txt"].append(
             {
@@ -169,14 +206,24 @@ def schedule_bundle(*, include_route_625: bool = False) -> bytes:
                     "trip_id": f"TRIP_{route}",
                     "arrival_time": time_value,
                     "departure_time": time_value,
-                    "stop_id": "EPP1",
+                    "stop_id": (
+                        "211847"
+                        if separate_bus_origin and route in {"550", "625"}
+                        else "EPP1"
+                    ),
                     "stop_sequence": str(index * 2 - 1),
                 },
                 {
                     "trip_id": f"TRIP_{route}",
                     "arrival_time": arrival_value,
                     "departure_time": arrival_value,
-                    "stop_id": "PAR",
+                    "stop_id": (
+                        "PAR_A1"
+                        if separate_bus_stands and route == "550"
+                        else "PAR_A2"
+                        if separate_bus_stands and route == "625"
+                        else "PAR"
+                    ),
                     "stop_sequence": str(index * 2),
                 },
             ]

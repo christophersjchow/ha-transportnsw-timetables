@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -32,6 +33,15 @@ class Stop:
     platform: str
     parent_station: str
     location_type: str
+
+
+@dataclass(frozen=True)
+class DestinationStopGroup:
+    """One destination place represented by one or more GTFS stop IDs."""
+
+    stop_id: str
+    name: str
+    stop_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -71,11 +81,18 @@ class StopTime:
 
 @dataclass(frozen=True)
 class Journey:
-    """One configured direct journey between two stations."""
+    """One configured direct journey from a boarding stop to a destination."""
 
     journey_id: str
     origin_stop_id: str
     destination_stop_id: str
+    destination_stop_ids: tuple[str, ...] = ()
+    destination_name: str = ""
+
+    @property
+    def all_destination_stop_ids(self) -> tuple[str, ...]:
+        """Return the destination stop group, with legacy single-stop fallback."""
+        return self.destination_stop_ids or (self.destination_stop_id,)
 
 
 @dataclass(frozen=True)
@@ -217,6 +234,81 @@ def search_stops(stops: list[Stop], query: str, limit: int) -> list[Stop]:
         or normalized in stop.stop_id.casefold()
     ]
     return matches[:limit]
+
+
+_DESTINATION_SUFFIX = re.compile(
+    r"(?:,\s*|\s+)(?:stand|platform|wharf|berth|bay)\s+[\w-]+(?:\s+.*)?$",
+    re.IGNORECASE,
+)
+
+
+def _destination_group_base(name: str) -> str | None:
+    """Return a place name when a GTFS stop has a location suffix."""
+    base_name = _DESTINATION_SUFFIX.sub("", name).strip()
+    return base_name if base_name.casefold() != name.strip().casefold() else None
+
+
+def group_destination_stops(
+    stops: list[Stop], matched_stop_ids: set[str] | None = None
+) -> list[DestinationStopGroup]:
+    """Group named station stands, platforms, and wharves into one destination.
+
+    GTFS parent stations and their children form an explicit group. When a
+    provider omits that relationship, common TfNSW location suffixes provide a
+    fallback, for example ``Parramatta Station, Stand A1``.
+    """
+    by_id = {stop.stop_id: stop for stop in stops}
+    parent_ids = {stop.parent_station for stop in stops if stop.parent_station}
+    groups: dict[tuple[str, str], list[Stop]] = {}
+    labels: dict[tuple[str, str], str] = {}
+    place_names = {
+        re.sub(r"\W+", " ", base.casefold()).strip()
+        for stop in stops
+        if (base := _destination_group_base(stop.name)) is not None
+    }
+    for stop in stops:
+        if stop.stop_id in parent_ids:
+            key = ("parent", stop.stop_id)
+            labels[key] = stop.name
+        elif stop.parent_station:
+            key = ("parent", stop.parent_station)
+            parent = by_id.get(stop.parent_station)
+            if parent:
+                labels[key] = parent.name
+            else:
+                labels.setdefault(key, _destination_group_base(stop.name) or stop.name)
+        else:
+            base_name = _destination_group_base(stop.name)
+            normalized_name = re.sub(r"\W+", " ", stop.name.casefold()).strip()
+            if base_name is not None:
+                key = ("place", re.sub(r"\W+", " ", base_name.casefold()).strip())
+                labels[key] = base_name
+            elif normalized_name in place_names:
+                key = ("place", normalized_name)
+                labels[key] = stop.name
+            else:
+                key = ("stop", stop.stop_id)
+                labels[key] = stop.name
+        groups.setdefault(key, []).append(stop)
+
+    results: list[DestinationStopGroup] = []
+    for key, members in groups.items():
+        stop_ids = tuple(sorted(stop.stop_id for stop in members))
+        if matched_stop_ids is not None and not matched_stop_ids.intersection(stop_ids):
+            continue
+        group_name = labels[key] if len(members) > 1 else members[0].name
+        results.append(
+            DestinationStopGroup(
+                stop_id=(
+                    key[1]
+                    if key[0] == "parent" and key[1] in stop_ids
+                    else stop_ids[0]
+                ),
+                name=group_name,
+                stop_ids=stop_ids,
+            )
+        )
+    return sorted(results, key=lambda group: (group.name.casefold(), group.stop_id))
 
 
 @dataclass
@@ -436,24 +528,38 @@ class GtfsSchedule:
             timezone=feed_timezone,
         )
 
-    def has_direct_journey(self, origin_stop_id: str, destination_stop_id: str) -> bool:
-        """Check for a direct trip or a same-vehicle GTFS block continuation."""
+    def has_direct_journey(
+        self, origin_stop_id: str, destination_stop_ids: str | tuple[str, ...]
+    ) -> bool:
+        """Check for a direct trip to any destination stop in the selected place."""
+        destinations = (
+            (destination_stop_ids,)
+            if isinstance(destination_stop_ids, str)
+            else destination_stop_ids
+        )
         for origin_time in self.stop_times.get(origin_stop_id, []):
             trip = self.trips.get(origin_time.trip_id)
             if trip is None or trip.route_id not in self.routes:
                 continue
-            if self._destination_time(origin_time, destination_stop_id) is not None:
+            if self._destination_time(origin_time, destinations) is not None:
                 return True
         return False
 
     def _destination_time(
-        self, origin_time: StopTime, destination_stop_id: str
+        self, origin_time: StopTime, destination_stop_ids: tuple[str, ...]
     ) -> tuple[Trip, StopTime] | None:
-        """Find the destination on this trip or sequential trips in its block."""
+        """Find the earliest destination stop on this trip or its block."""
         trip = self.trips.get(origin_time.trip_id)
         sequence_after = origin_time.sequence
         visited: set[str] = set()
-        destination_times = self.stop_times.get(destination_stop_id, [])
+        destination_times = sorted(
+            (
+                stop_time
+                for destination_stop_id in destination_stop_ids
+                for stop_time in self.stop_times.get(destination_stop_id, [])
+            ),
+            key=lambda stop_time: stop_time.sequence,
+        )
 
         while trip is not None and trip.trip_id not in visited:
             visited.add(trip.trip_id)
@@ -546,7 +652,7 @@ class GtfsSchedule:
                     if trip is None or trip.service_id not in active_services:
                         continue
                     destination_match = self._destination_time(
-                        stop_time, journey.destination_stop_id
+                        stop_time, journey.all_destination_stop_ids
                     )
                     if destination_match is None or not stop_time.departure_time:
                         continue
@@ -620,7 +726,7 @@ class GtfsSchedule:
                         "line": route.short_name or route.long_name,
                         "mode": _route_mode(route.route_type),
                         "origin": origin.name,
-                        "headsign": destination.name,
+                        "headsign": journey.destination_name or destination.name,
                         "scheduled": scheduled.isoformat(),
                         "estimated": estimated.isoformat(),
                         "realtime": bool(

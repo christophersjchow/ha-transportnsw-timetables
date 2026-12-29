@@ -19,7 +19,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import TfNSWApiError, TfNSWClient
 from .const import (
     CONF_API_KEY,
+    CONF_DESTINATION_NAME,
     CONF_DESTINATION_STOP_ID,
+    CONF_DESTINATION_STOP_IDS,
     CONF_FEED_ID,
     CONF_JOURNEY_NAME,
     CONF_ORIGIN_STOP_ID,
@@ -29,7 +31,14 @@ from .const import (
     MAX_STOP_SEARCH_RESULTS,
     SUBENTRY_TYPE_JOURNEY,
 )
-from .gtfs import GtfsSchedule, Stop, available_stops, search_stops
+from .gtfs import (
+    DestinationStopGroup,
+    GtfsSchedule,
+    Stop,
+    available_stops,
+    group_destination_stops,
+    search_stops,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +77,27 @@ def _stop_selector(stops: list[Stop]) -> selector.SelectSelector:
     )
 
 
+def _destination_selector(
+    groups: list[DestinationStopGroup],
+) -> selector.SelectSelector:
+    """Build a selector whose options represent whole destination places."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[
+                selector.SelectOptionDict(
+                    value=group.stop_id,
+                    label=(
+                        f"{group.name} ({len(group.stop_ids)} stops)"
+                        if len(group.stop_ids) > 1
+                        else group.name
+                    ),
+                )
+                for group in groups
+            ]
+        )
+    )
+
+
 class _JourneyFlowMixin:
     """Share feed search and navigation between setup and subentry flows."""
 
@@ -77,16 +107,17 @@ class _JourneyFlowMixin:
     _bundle: bytes | None
     _stops: list[Stop]
     _matching_origin_stops: list[Stop]
-    _matching_destination_stops: list[Stop]
+    _matching_destination_groups: list[DestinationStopGroup]
     _origin_stop_id: str | None
     _destination_stop_id: str | None
+    _destination_group: DestinationStopGroup | None
     _origin_query: str
     _destination_query: str
     _journey_name: str
     _is_reconfigure: bool
     _route_check_task: asyncio.Task[None] | None
     _route_check_error: str | None
-    _route_check_cache: dict[tuple[str, str, str], bool]
+    _route_check_cache: dict[tuple[str, str, tuple[str, ...]], bool]
 
     def _init_journey_flow(self) -> None:
         """Initialize shared state for adding or changing a journey."""
@@ -95,9 +126,10 @@ class _JourneyFlowMixin:
         self._bundle = None
         self._stops = []
         self._matching_origin_stops = []
-        self._matching_destination_stops = []
+        self._matching_destination_groups = []
         self._origin_stop_id = None
         self._destination_stop_id = None
+        self._destination_group = None
         self._origin_query = ""
         self._destination_query = ""
         self._journey_name = ""
@@ -113,8 +145,9 @@ class _JourneyFlowMixin:
             task.cancel()
         self._route_check_task = None
         self._route_check_error = None
-        self._matching_destination_stops = []
+        self._matching_destination_groups = []
         self._destination_stop_id = None
+        self._destination_group = None
         if clear_query:
             self._destination_query = ""
 
@@ -185,8 +218,8 @@ class _JourneyFlowMixin:
             "origin": self._selected_stop_name(self._origin_stop_id),
             "origin_query": self._origin_query or "Not selected",
             "destination": (
-                self._selected_stop_name(self._destination_stop_id)
-                if self._destination_stop_id
+                self._destination_group.name
+                if self._destination_group
                 else f"stops matching '{self._destination_query}'"
                 if self._destination_query
                 else "a matching stop"
@@ -201,16 +234,16 @@ class _JourneyFlowMixin:
             {vol.Required(CONF_STOP_QUERY, default=self._destination_query): str}
         )
 
-    def _destination_candidates(self) -> list[Stop]:
-        """Return matches not already checked as having no direct service."""
+    def _destination_candidates(self) -> list[DestinationStopGroup]:
+        """Return places not already checked as having no direct service."""
         if self._origin_stop_id is None:
-            return self._matching_destination_stops
+            return self._matching_destination_groups
         feed_id = self._feed_id or ""
         return [
-            stop
-            for stop in self._matching_destination_stops
+            group
+            for group in self._matching_destination_groups
             if self._route_check_cache.get(
-                (feed_id, self._origin_stop_id, stop.stop_id)
+                (feed_id, self._origin_stop_id, group.stop_ids)
             )
             is not False
         ]
@@ -301,7 +334,7 @@ class _JourneyFlowMixin:
         errors: dict[str, str] = {}
         if user_input is not None:
             query = user_input[CONF_STOP_QUERY].strip()
-            if query == self._destination_query and self._matching_destination_stops:
+            if query == self._destination_query and self._matching_destination_groups:
                 if not self._destination_candidates():
                     return self._show_destination_menu("destination_search_empty")
                 return self._show_destination_menu(
@@ -314,12 +347,16 @@ class _JourneyFlowMixin:
                 query,
                 MAX_STOP_SEARCH_RESULTS,
             )
-            self._matching_destination_stops = [
-                stop for stop in matches if stop.stop_id != self._origin_stop_id
+            self._matching_destination_groups = [
+                group
+                for group in group_destination_stops(
+                    self._stops, {stop.stop_id for stop in matches}
+                )
+                if self._origin_stop_id not in group.stop_ids
             ]
             if not matches:
                 errors["base"] = "no_stops_match"
-            elif not self._matching_destination_stops:
+            elif not self._matching_destination_groups:
                 errors["base"] = "same_stops"
             elif self._bundle is None or self._origin_stop_id is None:
                 return self.async_abort(reason="cannot_connect")
@@ -410,12 +447,12 @@ class _JourneyFlowMixin:
                     self._route_check_error == "no_direct_trips"
                 ),
             )
-        if self._destination_stop_id is None:
+        if self._destination_group is None:
             return self._show_destination_menu("destination_search_empty")
         route_cache_key = (
             self._feed_id or "",
             self._origin_stop_id or "",
-            self._destination_stop_id,
+            self._destination_group.stop_ids,
         )
         if self._route_check_cache.get(route_cache_key) is not True:
             return self._show_destination_menu("destination_search_failed")
@@ -428,21 +465,21 @@ class _JourneyFlowMixin:
             return
 
         started = time.perf_counter()
-        destination_stop_id = self._destination_stop_id
-        if destination_stop_id is None:
+        destination = self._destination_group
+        if destination is None:
             self._route_check_error = "invalid_feed"
             return
         route_cache_key = (
             self._feed_id or "",
             self._origin_stop_id,
-            destination_stop_id,
+            destination.stop_ids,
         )
         if route_cache_key in self._route_check_cache:
             self._route_check_error = (
                 None if self._route_check_cache[route_cache_key] else "no_direct_trips"
             )
             return
-        selected_stop_ids = {self._origin_stop_id, destination_stop_id}
+        selected_stop_ids = {self._origin_stop_id, *destination.stop_ids}
         try:
             schedule = await self.hass.async_add_executor_job(
                 GtfsSchedule.from_zip, self._bundle, selected_stop_ids
@@ -453,13 +490,13 @@ class _JourneyFlowMixin:
                 "Could not check TfNSW route for feed %s from %s to %s (%s)",
                 self._feed_id,
                 self._origin_stop_id,
-                destination_stop_id,
+                destination.name,
                 type(err).__name__,
             )
             return
 
         has_direct_service = schedule.has_direct_journey(
-            self._origin_stop_id, destination_stop_id
+            self._origin_stop_id, destination.stop_ids
         )
         self._route_check_cache[route_cache_key] = has_direct_service
         self._route_check_error = None if has_direct_service else "no_direct_trips"
@@ -467,7 +504,7 @@ class _JourneyFlowMixin:
             "Checked TfNSW route for feed %s from %s to %s: %s in %.2f seconds",
             self._feed_id,
             self._origin_stop_id,
-            destination_stop_id,
+            destination.name,
             "direct service found" if has_direct_service else "no direct service",
             time.perf_counter() - started,
         )
@@ -475,19 +512,19 @@ class _JourneyFlowMixin:
     async def async_step_destination_select(
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
-        """Choose a destination, then check direct service for that stop only."""
+        """Choose a destination place and check all its matching stops."""
         candidates = self._destination_candidates()
         if not candidates:
             return self._show_destination_menu("destination_search_empty")
         if user_input is not None:
             destination_id = user_input[CONF_DESTINATION_STOP_ID]
-            candidate_ids = {stop.stop_id for stop in candidates}
+            candidate_ids = {group.stop_id for group in candidates}
             if destination_id not in candidate_ids:
                 return self.async_show_form(
                     step_id="destination_select",
                     data_schema=vol.Schema(
                         {
-                            vol.Required(CONF_DESTINATION_STOP_ID): _stop_selector(
+                            vol.Required(CONF_DESTINATION_STOP_ID): _destination_selector(
                                 candidates
                             )
                         }
@@ -496,10 +533,13 @@ class _JourneyFlowMixin:
                     last_step=False,
                 )
             self._destination_stop_id = destination_id
+            self._destination_group = next(
+                group for group in candidates if group.stop_id == destination_id
+            )
             route_cache_key = (
                 self._feed_id or "",
                 self._origin_stop_id or "",
-                destination_id,
+                self._destination_group.stop_ids,
             )
             if route_cache_key in self._route_check_cache:
                 self._route_check_error = (
@@ -516,12 +556,14 @@ class _JourneyFlowMixin:
                 CONF_DESTINATION_STOP_ID,
                 default=self._destination_stop_id,
             )
-            if self._destination_stop_id in {stop.stop_id for stop in candidates}
+            if self._destination_stop_id in {group.stop_id for group in candidates}
             else vol.Required(CONF_DESTINATION_STOP_ID)
         )
         return self.async_show_form(
             step_id="destination_select",
-            data_schema=vol.Schema({destination_field: _stop_selector(candidates)}),
+            data_schema=vol.Schema(
+                {destination_field: _destination_selector(candidates)}
+            ),
             description_placeholders=self._journey_placeholders(),
             last_step=False,
         )
@@ -530,12 +572,12 @@ class _JourneyFlowMixin:
         self, user_input: dict[str, Any] | None = None
     ) -> Any:
         """Review the selected route and offer edit paths before saving."""
-        if self._origin_stop_id is None or self._destination_stop_id is None:
+        if self._origin_stop_id is None or self._destination_group is None:
             return await self.async_step_journey_navigation()
         route_cache_key = (
             self._feed_id or "",
             self._origin_stop_id,
-            self._destination_stop_id,
+            self._destination_group.stop_ids,
         )
         route_check = self._route_check_cache.get(route_cache_key)
         if route_check is False:
@@ -563,18 +605,18 @@ class _JourneyFlowMixin:
         """Save only after the user confirms the reviewed journey."""
         if (
             self._origin_stop_id is None
-            or self._destination_stop_id is None
+            or self._destination_group is None
             or self._route_check_cache.get(
                 (
                     self._feed_id or "",
                     self._origin_stop_id,
-                    self._destination_stop_id,
+                    self._destination_group.stop_ids,
                 )
             )
             is not True
         ):
             return self.async_abort(reason="incomplete_journey")
-        return await self._async_finish_journey(self._destination_stop_id)
+        return await self._async_finish_journey(self._destination_group)
 
     async def async_step_journey_settings(
         self, user_input: dict[str, Any] | None = None
@@ -586,7 +628,7 @@ class _JourneyFlowMixin:
             selected_name = user_input.get(CONF_JOURNEY_NAME, "").strip()
             if selected_feed_id == self._feed_id:
                 self._journey_name = selected_name
-                if self._destination_stop_id is not None:
+                if self._destination_group is not None:
                     return await self.async_step_journey_review()
                 return await self.async_step_journey_navigation()
 
@@ -621,14 +663,11 @@ class _JourneyFlowMixin:
         )
 
     def _journey_data(
-        self, destination_stop_id: str
-    ) -> tuple[str, dict[str, str], str]:
+        self, destination: DestinationStopGroup
+    ) -> tuple[str, dict[str, Any], str]:
         """Build stable journey data, unique ID, and display title."""
         origin = next(
             stop for stop in self._stops if stop.stop_id == self._origin_stop_id
-        )
-        destination = next(
-            stop for stop in self._stops if stop.stop_id == destination_stop_id
         )
         feed_id = self._feed_id
         if feed_id is None:
@@ -639,11 +678,15 @@ class _JourneyFlowMixin:
             CONF_FEED_ID: feed_id,
             CONF_ORIGIN_STOP_ID: origin.stop_id,
             CONF_DESTINATION_STOP_ID: destination.stop_id,
+            CONF_DESTINATION_STOP_IDS: list(destination.stop_ids),
+            CONF_DESTINATION_NAME: destination.name,
             CONF_JOURNEY_NAME: self._journey_name.strip(),
         }
         return title, data, unique_id
 
-    async def _async_finish_journey(self, destination_stop_id: str) -> Any:
+    async def _async_finish_journey(
+        self, destination: DestinationStopGroup
+    ) -> Any:
         """Finish the account or subentry after validating the selected route."""
         raise NotImplementedError
 
@@ -729,12 +772,14 @@ class TransportNSWConfigFlow(
             errors=errors,
         )
 
-    async def _async_finish_journey(self, destination_stop_id: str) -> Any:
+    async def _async_finish_journey(
+        self, destination: DestinationStopGroup
+    ) -> Any:
         """Create an account entry containing its initial journey subentry."""
         api_key = self._api_key_value
         if api_key is None:
             return self.async_abort(reason="cannot_connect")
-        title, journey_data, journey_unique_id = self._journey_data(destination_stop_id)
+        title, journey_data, journey_unique_id = self._journey_data(destination)
         await self.async_set_unique_id(hashlib.sha256(api_key.encode()).hexdigest())
         self._abort_if_unique_id_configured()
         return self.async_create_entry(
@@ -817,10 +862,12 @@ class TransportNSWJourneySubentryFlow(
             step_id="reconfigure", data_schema=schema, errors=errors
         )
 
-    async def _async_finish_journey(self, destination_stop_id: str) -> Any:
+    async def _async_finish_journey(
+        self, destination: DestinationStopGroup
+    ) -> Any:
         """Create or update the selected journey subentry."""
         entry = self._get_entry()
-        title, journey_data, journey_unique_id = self._journey_data(destination_stop_id)
+        title, journey_data, journey_unique_id = self._journey_data(destination)
         if self._is_reconfigure:
             current_subentry = self._get_reconfigure_subentry()
             if any(

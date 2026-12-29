@@ -15,7 +15,9 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.transportnsw_timetables.const import (
     CONF_API_KEY,
+    CONF_DESTINATION_NAME,
     CONF_DESTINATION_STOP_ID,
+    CONF_DESTINATION_STOP_IDS,
     CONF_FEED_ID,
     CONF_ORIGIN_STOP_ID,
     DOMAIN,
@@ -118,6 +120,8 @@ async def test_setup_entry_creates_direct_journey_sensor(
     )
     assert entity.attributes["departures_version"] == 2
     assert entity.attributes["origin_stop_id"] == "EPP"
+    assert entity.attributes["destination_stop_ids"] == ["PAR"]
+    assert entity.attributes["destination_name"] == "Parramatta Station"
     assert entity.attributes["stop_name"] == "Epping Station → Parramatta Station"
     assert entity.attributes["attribution"] == "Transport for NSW"
     assert entity.attributes["departures"][0]["line"] == "T9"
@@ -323,13 +327,18 @@ async def test_station_board_migration_keeps_credentials(
 
 
 async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
-    hass: HomeAssistant,
+    hass: HomeAssistant, freezer
 ) -> None:
     """The account stores one key and lets users add feed-specific journeys."""
+    freezer.move_to(now_sydney())
     with (
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_schedule",
-            return_value=schedule_bundle(),
+            return_value=schedule_bundle(
+                include_route_625=True,
+                separate_bus_stands=True,
+                separate_bus_origin=True,
+            ),
         ),
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
@@ -423,7 +432,12 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
             result = await hass.config_entries.flow.async_configure(result["flow_id"])
         assert result["step_id"] == "journey_review"
         assert parse_schedule.call_count == 1
-        assert parse_schedule.call_args.args[1] == {"EPP", "PAR"}
+        assert parse_schedule.call_args.args[1] == {
+            "EPP",
+            "PAR",
+            "PAR_A1",
+            "PAR_A2",
+        }
         assert "origin_search" in result["menu_options"]
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input={"next_step_id": "destination_search"}
@@ -462,10 +476,10 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         )
         assert result["step_id"] == "origin_search"
         result = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], user_input={"stop_query": "Epping"}
+            result["flow_id"], user_input={"stop_query": "Pennant Hills Rd"}
         )
         result = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "EPP"}
+            result["flow_id"], user_input={CONF_ORIGIN_STOP_ID: "211847"}
         )
         assert result["step_id"] == "journey_navigation"
         result = await hass.config_entries.subentries.async_configure(
@@ -488,6 +502,12 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
                 result["flow_id"]
             )
         assert result["step_id"] == "journey_review"
+        assert parse_schedule.call_args.args[1] == {
+            "211847",
+            "PAR",
+            "PAR_A1",
+            "PAR_A2",
+        }
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], user_input={"next_step_id": "finish_journey"}
         )
@@ -496,12 +516,39 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
 
     assert len(entry.subentries) == 2
     assert entry.data == {CONF_API_KEY: "test-key"}
+    bus_subentry = next(
+        subentry
+        for subentry in entry.subentries.values()
+        if subentry.data[CONF_FEED_ID] == "buses"
+    )
+    assert bus_subentry.data[CONF_DESTINATION_STOP_IDS] == [
+        "PAR",
+        "PAR_A1",
+        "PAR_A2",
+    ]
+    assert bus_subentry.data[CONF_DESTINATION_NAME] == "Parramatta Station"
     sensors = [
         state
         for state in hass.states.async_all("sensor")
         if state.attributes.get("destination_stop_id") == "PAR"
     ]
     assert len(sensors) == 2
+    bus_sensor = next(
+        state for state in sensors if state.attributes["source"] == "Buses"
+    )
+    assert bus_sensor.attributes["destination_stop_ids"] == [
+        "PAR",
+        "PAR_A1",
+        "PAR_A2",
+    ]
+    assert bus_sensor.attributes["destination_name"] == "Parramatta Station"
+    bus_departures = bus_sensor.attributes["departures"]
+    assert {item["line"] for item in bus_departures} >= {"550", "625"}
+    assert {
+        item["origin"]
+        for item in bus_departures
+        if item["line"] in {"550", "625"}
+    } == {"Pennant Hills Rd opp Cumberland High School"}
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

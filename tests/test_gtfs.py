@@ -16,6 +16,7 @@ import pytest
 from google.protobuf import descriptor_pb2
 
 from custom_components.transportnsw_timetables.gtfs import (
+    DestinationStopGroup,
     GtfsSchedule,
     Journey,
     RealtimeStopUpdate,
@@ -28,6 +29,7 @@ from custom_components.transportnsw_timetables.gtfs import (
     _service_time,
     _stop,
     available_stops,
+    group_destination_stops,
     parse_trip_updates,
     parse_vehicle_positions,
     search_stops,
@@ -385,10 +387,83 @@ def test_journeys_include_multiple_routes_between_the_same_stops() -> None:
         for item in actual
         if item["mode"] == "bus" and item["scheduled"].startswith("2026-12-28")
     ]
-
     assert [item["line"] for item in bus_options] == ["550", "625"]
     assert {item["headsign"] for item in bus_options} == {"Parramatta Station"}
     assert {item["origin"] for item in bus_options} == {"Epping Station"}
+
+
+def test_journey_matches_multiple_destination_stands_as_one_station() -> None:
+    """550 and 625 from stop 211847 share Parramatta Station as destination."""
+    bundle = schedule_bundle(
+        include_route_625=True,
+        separate_bus_stands=True,
+        separate_bus_origin=True,
+    )
+    stops = available_stops(bundle)
+    groups = group_destination_stops(stops, {"PAR_A1"})
+
+    assert len(groups) == 1
+    destination = groups[0]
+    assert destination.name == "Parramatta Station"
+    assert set(destination.stop_ids) == {"PAR", "PAR_A1", "PAR_A2"}
+
+    schedule = GtfsSchedule.from_zip(bundle, {"211847", *destination.stop_ids})
+    journey = {
+        "commute": Journey(
+            "commute",
+            "211847",
+            destination.stop_id,
+            destination.stop_ids,
+            destination.name,
+        )
+    }
+    actual = schedule.journeys(now_sydney(), {}, journey)["commute"]
+    bus_options = [
+        item
+        for item in actual
+        if item["mode"] == "bus" and item["scheduled"].startswith("2026-12-28")
+    ]
+    single_stand = schedule.journeys(
+        now_sydney(),
+        {},
+        {"single": Journey("single", "211847", "PAR_A1")},
+    )["single"]
+    single_stand_routes = [
+        item["line"]
+        for item in single_stand
+        if item["mode"] == "bus" and item["scheduled"].startswith("2026-12-28")
+    ]
+
+    assert [item["line"] for item in bus_options] == ["550", "625"]
+    assert single_stand_routes == ["550"]
+    assert {item["headsign"] for item in bus_options} == {"Parramatta Station"}
+    assert {item["origin"] for item in bus_options} == {
+        "Pennant Hills Rd opp Cumberland High School"
+    }
+
+
+def test_destination_groups_support_ferry_wharves() -> None:
+    """Wharves at one named ferry destination can be selected together."""
+    stops = [
+        Stop("CQ3", "Circular Quay Wharf 3", "", "", "", "0"),
+        Stop("CQ4", "Circular Quay Wharf 4", "", "", "", "0"),
+    ]
+
+    assert group_destination_stops(stops) == [
+        DestinationStopGroup("CQ3", "Circular Quay", ("CQ3", "CQ4"))
+    ]
+
+
+def test_destination_groups_use_gtfs_parent_station_relationships() -> None:
+    """A GTFS parent station groups its child platforms explicitly."""
+    stops = [
+        Stop("PAR", "Parramatta Station", "", "", "", "1"),
+        Stop("PAR1", "Parramatta Station Platform 1", "", "1", "PAR", "0"),
+    ]
+
+    assert group_destination_stops(stops, {"PAR1"}) == [
+        DestinationStopGroup("PAR", "Parramatta Station", ("PAR", "PAR1"))
+    ]
 
 
 def test_journeys_match_stop_order_and_reject_the_reverse_direction() -> None:
