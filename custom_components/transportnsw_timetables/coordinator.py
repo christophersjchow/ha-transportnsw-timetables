@@ -252,9 +252,12 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                         continue
                     for item in departures.get(journey_id, []):
                         scheduled_value = item.get("scheduled")
-                        if isinstance(scheduled_value, str) and (
-                            scheduled := dt_util.parse_datetime(scheduled_value)
-                        ) is not None and scheduled >= now:
+                        if (
+                            isinstance(scheduled_value, str)
+                            and (scheduled := dt_util.parse_datetime(scheduled_value))
+                            is not None
+                            and scheduled >= now
+                        ):
                             query_times.append(scheduled)
                 query_at = min(query_times, default=now)
                 due.append((stop_id, query_at))
@@ -288,8 +291,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 for line, times in sorted(board_lines.items())
             ]
             _LOGGER.debug(
-                "Parsed %d live platform event(s) for %s origin stop %s "
-                "at %s: %s",
+                "Parsed %d live platform event(s) for %s origin stop %s at %s: %s",
                 len(board),
                 self.feed_name,
                 stop_id,
