@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.transportnsw_timetables.const import (
@@ -32,6 +31,9 @@ from custom_components.transportnsw_timetables.api import TfNSWApiError
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
 from tests.helpers import (
+    ScriptedFeedClient,
+    ScriptedFeedRecorder,
+    ScriptedResponse,
     empty_realtime_feed,
     now_sydney,
     schedule_bundle,
@@ -137,32 +139,22 @@ async def test_setup_entry_refreshes_feed_schedules_concurrently(
     hass: HomeAssistant,
 ) -> None:
     """A slow feed refresh does not serialize setup of other configured feeds."""
-    started_feeds: set[str] = set()
-    all_schedules_started = asyncio.Event()
+    recorder = ScriptedFeedRecorder()
     release_schedule = asyncio.Event()
 
-    class BlockingClient:
-        def __init__(self, feed_id: str) -> None:
-            self.feed_id = feed_id
-
-        async def async_get_schedule(self) -> bytes:
-            started_feeds.add(self.feed_id)
-            if len(started_feeds) == 2:
-                all_schedules_started.set()
-            await release_schedule.wait()
-            return schedule_bundle()
-
-        async def async_get_trip_updates(self) -> bytes:
-            return empty_realtime_feed()
-
-        async def async_get_vehicle_positions(self) -> bytes:
-            return vehicle_positions_feed(start_date="")
-
-        async def async_get_departure_board(self, stop_name: str, when) -> bytes:
-            return b'{"stopEvents": []}'
-
-    def make_client(session, api_key: str, feed, **kwargs) -> BlockingClient:
-        return BlockingClient(feed.feed_id)
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle(), release_schedule),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(
+                    vehicle_positions_feed(start_date="")
+                ),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
 
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -176,27 +168,25 @@ async def test_setup_entry_refreshes_feed_schedules_concurrently(
     )
     entry.add_to_hass(hass)
 
-    with patch(
-        "custom_components.transportnsw_timetables.TfNSWClient",
-        side_effect=make_client,
+    with (
+        patch("homeassistant.util.dt.now", return_value=now_sydney()),
+        patch(
+            "custom_components.transportnsw_timetables.TfNSWClient",
+            side_effect=make_client,
+        ),
     ):
         setup_task = hass.async_create_task(
             hass.config_entries.async_setup(entry.entry_id)
         )
-        started_concurrently = False
         try:
-            try:
-                await asyncio.wait_for(all_schedules_started.wait(), timeout=0.25)
-                started_concurrently = True
-            except TimeoutError:
-                pass
+            await asyncio.wait_for(recorder.wait_for_count("schedule", 2), timeout=5)
         finally:
             release_schedule.set()
-
-        assert await setup_task
+            assert await asyncio.wait_for(setup_task, timeout=10)
         await hass.async_block_till_done()
 
-    assert started_concurrently, f"Feeds started serially: {sorted(started_feeds)}"
+    assert recorder.count("schedule", feed_id="sydneytrains") == 1
+    assert recorder.count("schedule", feed_id="metro") == 1
     assert entry.state is ConfigEntryState.LOADED
 
 
@@ -204,10 +194,17 @@ async def test_cold_start_schedule_failure_obeys_retry_interval(
     hass: HomeAssistant,
 ) -> None:
     """A missing cache does not cause a static download every poll interval."""
-    client = type("Client", (), {})()
-    client.async_get_schedule = AsyncMock(side_effect=OSError("offline"))
-    client.async_get_trip_updates = AsyncMock(return_value=empty_realtime_feed())
-    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    recorder = ScriptedFeedRecorder()
+    client = ScriptedFeedClient(
+        "sydneytrains",
+        {
+            "schedule": ScriptedResponse(OSError("offline")),
+            "trip_updates": ScriptedResponse(empty_realtime_feed()),
+            "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+            "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+        },
+        recorder,
+    )
     coordinator = TransportNSWCoordinator(
         hass,
         client,
@@ -216,12 +213,12 @@ async def test_cold_start_schedule_failure_obeys_retry_interval(
         "sydneytrains",
     )
 
-    with pytest.raises(UpdateFailed, match="Could not load the TfNSW timetable"):
-        await coordinator._async_update_data()
-    with pytest.raises(UpdateFailed, match="not available"):
-        await coordinator._async_update_data()
+    with patch("homeassistant.util.dt.now", return_value=now_sydney()):
+        await coordinator.async_refresh()
+        await coordinator.async_refresh()
 
-    client.async_get_schedule.assert_awaited_once()
+    assert coordinator.data is None
+    assert recorder.count("schedule", feed_id="sydneytrains") == 1
 
 
 async def test_one_feed_coordinator_serves_multiple_journeys(
@@ -364,7 +361,8 @@ async def test_vehicle_position_failure_does_not_hide_departures(
         "buses",
     )
 
-    await coordinator.async_refresh()
+    with patch("homeassistant.util.dt.now", return_value=now_sydney()):
+        await coordinator.async_refresh()
 
     assert coordinator.data is not None
     assert coordinator.data["journey"]

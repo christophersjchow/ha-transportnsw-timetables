@@ -1,0 +1,343 @@
+"""Opt-in offline Home Assistant startup and cache profile."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from datetime import timedelta
+
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+from pytest_homeassistant.common import MockConfigEntry
+from unittest.mock import patch
+
+from custom_components.transportnsw_timetables.const import (
+    CONF_API_KEY,
+    CONF_DESTINATION_STOP_ID,
+    CONF_DESTINATION_STOP_IDS,
+    CONF_FEED_ID,
+    CONF_ORIGIN_STOP_ID,
+    DOMAIN,
+    SUBENTRY_TYPE_JOURNEY,
+)
+from tests.helpers import (
+    ScriptedFeedClient,
+    ScriptedFeedRecorder,
+    ScriptedResponse,
+    empty_realtime_feed,
+    now_sydney,
+    schedule_bundle,
+    vehicle_positions_feed,
+)
+
+pytestmark = [
+    pytest.mark.skipif(
+        os.getenv("HA_TIMETABLE_PROFILE") != "1",
+        reason="run through python -m tests.profile_offline",
+    )
+]
+
+
+def _journey(
+    subentry_id: str,
+    feed_id: str,
+    origin: str,
+    destination: str,
+    destination_ids: list[str] | None = None,
+) -> dict[str, object]:
+    """Build a synthetic configured journey for startup profiling."""
+    data: dict[str, object] = {
+        CONF_FEED_ID: feed_id,
+        CONF_ORIGIN_STOP_ID: origin,
+        CONF_DESTINATION_STOP_ID: destination,
+        "journey_name": subentry_id,
+    }
+    if destination_ids is not None:
+        data[CONF_DESTINATION_STOP_IDS] = destination_ids
+    return {
+        "subentry_id": subentry_id,
+        "subentry_type": SUBENTRY_TYPE_JOURNEY,
+        "title": subentry_id,
+        "unique_id": f"{feed_id}:{origin}:{destination}",
+        "data": data,
+    }
+
+
+def _board_payload() -> bytes:
+    """Return synthetic train and metro board events for platform enrichment."""
+    return json.dumps(
+        {
+            "stopEvents": [
+                {
+                    "departureTimePlanned": "2026-12-28T09:10:00+11:00",
+                    "transportation": {
+                        "number": "T9",
+                        "destination": {"name": "City"},
+                    },
+                    "location": {
+                        "disassembledName": "Epping Station, Platform 2",
+                        "properties": {"platform": "2"},
+                    },
+                },
+                {
+                    "departureTimePlanned": "2026-12-28T09:20:00+11:00",
+                    "transportation": {
+                        "number": "M1",
+                        "destination": {"name": "City"},
+                    },
+                    "location": {
+                        "disassembledName": "Epping Station, Platform 1",
+                        "properties": {"platform": "1"},
+                    },
+                },
+            ]
+        }
+    ).encode()
+
+
+def _states(hass: HomeAssistant) -> list[object]:
+    """Return this integration's current sensors."""
+    return [
+        state
+        for state in hass.states.async_all("sensor")
+        if state.attributes.get("departures_version") == 2
+    ]
+
+
+def _has_usable_departures(hass: HomeAssistant) -> bool:
+    """Return whether a sensor has published at least one departure."""
+    return any(state.attributes.get("departures") for state in _states(hass))
+
+
+def _has_platform_enrichment(hass: HomeAssistant) -> bool:
+    """Return whether a published departure contains a live platform value."""
+    return any(
+        departure.get("platform")
+        for state in _states(hass)
+        for departure in state.attributes.get("departures", [])
+    )
+
+
+def _counts(recorder: ScriptedFeedRecorder) -> dict[str, int]:
+    """Return request counts split by feed and endpoint."""
+    feeds = ("sydneytrains", "metro", "buses")
+    endpoints = ("schedule", "trip_updates", "vehicle_positions", "departure_board")
+    return {
+        f"{feed_id}:{endpoint}": recorder.count(endpoint, feed_id=feed_id)
+        for feed_id in feeds
+        for endpoint in endpoints
+    }
+
+
+async def _measure_setup(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> dict[str, float]:
+    """Measure setup time, first usable sensor, enrichment and loop delay."""
+    loop = asyncio.get_running_loop()
+    started = time.perf_counter()
+    first_usable: float | None = None
+    enriched: float | None = None
+    max_loop_delay = 0.0
+    monitor_done = asyncio.Event()
+
+    async def monitor() -> None:
+        nonlocal first_usable, enriched, max_loop_delay
+        previous = loop.time()
+        while not monitor_done.is_set():
+            await asyncio.sleep(0.001)
+            current = loop.time()
+            max_loop_delay = max(max_loop_delay, current - previous - 0.001)
+            previous = current
+            elapsed = time.perf_counter() - started
+            if first_usable is None and _has_usable_departures(hass):
+                first_usable = elapsed
+            if enriched is None and _has_platform_enrichment(hass):
+                enriched = elapsed
+
+    monitor_task = asyncio.create_task(monitor())
+    try:
+        assert await asyncio.wait_for(
+            hass.config_entries.async_setup(entry.entry_id), timeout=10
+        )
+    finally:
+        monitor_done.set()
+        await monitor_task
+    await hass.async_block_till_done()
+
+    total = time.perf_counter() - started
+    if first_usable is None and _has_usable_departures(hass):
+        first_usable = total
+    if enriched is None and _has_platform_enrichment(hass):
+        enriched = total
+    return {
+        "duration_ms": total * 1000,
+        "time_to_first_usable_state_ms": (first_usable or total) * 1000,
+        "time_to_enriched_state_ms": (enriched or total) * 1000,
+        "event_loop_max_delay_ms": max_loop_delay * 1000,
+    }
+
+
+async def _measure_reload(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> dict[str, float]:
+    """Measure sensor availability while Home Assistant reloads the entry."""
+    loop = asyncio.get_running_loop()
+    started = time.perf_counter()
+    first_usable: float | None = None
+    enriched: float | None = None
+    max_loop_delay = 0.0
+    saw_unloaded = False
+    monitor_done = asyncio.Event()
+
+    async def monitor() -> None:
+        nonlocal first_usable, enriched, max_loop_delay, saw_unloaded
+        previous = loop.time()
+        while not monitor_done.is_set():
+            await asyncio.sleep(0.001)
+            current = loop.time()
+            max_loop_delay = max(max_loop_delay, current - previous - 0.001)
+            previous = current
+            states = _states(hass)
+            if not states:
+                saw_unloaded = True
+            elif saw_unloaded:
+                elapsed = time.perf_counter() - started
+                if first_usable is None and _has_usable_departures(hass):
+                    first_usable = elapsed
+                if enriched is None and _has_platform_enrichment(hass):
+                    enriched = elapsed
+
+    monitor_task = asyncio.create_task(monitor())
+    try:
+        assert await asyncio.wait_for(
+            hass.config_entries.async_reload(entry.entry_id), timeout=10
+        )
+    finally:
+        monitor_done.set()
+        await monitor_task
+    await hass.async_block_till_done()
+
+    total = time.perf_counter() - started
+    if first_usable is None and _has_usable_departures(hass):
+        first_usable = total
+    if enriched is None and _has_platform_enrichment(hass):
+        enriched = total
+    return {
+        "duration_ms": total * 1000,
+        "time_to_first_usable_state_ms": (first_usable or total) * 1000,
+        "time_to_enriched_state_ms": (enriched or total) * 1000,
+        "event_loop_max_delay_ms": max_loop_delay * 1000,
+    }
+
+
+async def test_profile_cold_fresh_stale_and_reload(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Print offline request and startup metrics across cache lifecycles."""
+    monkeypatch.setattr("homeassistant.util.dt.now", lambda: now_sydney())
+    recorder = ScriptedFeedRecorder()
+    bundle = schedule_bundle(
+        include_route_625=True,
+        separate_bus_stands=True,
+        separate_bus_origin=True,
+    )
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(bundle),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(
+                    vehicle_positions_feed(start_date="")
+                ),
+                "departure_board": ScriptedResponse(_board_payload()),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="profile-account",
+        version=2,
+        data={CONF_API_KEY: "offline-profile-key"},
+        subentries_data=[
+            _journey("train", "sydneytrains", "EPP", "PAR"),
+            _journey("metro", "metro", "EPP", "PAR"),
+            _journey(
+                "bus-primary",
+                "buses",
+                "211847",
+                "PAR",
+                ["PAR", "PAR_A1", "PAR_A2"],
+            ),
+            _journey(
+                "bus-secondary",
+                "buses",
+                "211847",
+                "PAR_A1",
+                ["PAR", "PAR_A1", "PAR_A2"],
+            ),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    def report(name: str, metrics: dict[str, float], before: dict[str, int]) -> None:
+        current = _counts(recorder)
+        print(
+            json.dumps(
+                {
+                    "scenario": name,
+                    **metrics,
+                    "requests": {
+                        key: current[key] - before[key]
+                        for key in current
+                        if current[key] != before[key]
+                    },
+                },
+                sort_keys=True,
+            )
+        )
+
+    with patch(
+        "custom_components.transportnsw_timetables.TfNSWClient",
+        side_effect=make_client,
+    ):
+        before = _counts(recorder)
+        cold = await _measure_setup(hass, entry)
+        report("cold", cold, before)
+        assert recorder.count("schedule") == 3
+        assert recorder.count("trip_updates") == 3
+        assert recorder.count("vehicle_positions") == 3
+        assert recorder.count("departure_board") == 2
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        before = _counts(recorder)
+        fresh = await _measure_setup(hass, entry)
+        report("fresh-cache", fresh, before)
+        assert recorder.count("schedule") == 3
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        for feed_id in ("sydneytrains", "metro", "buses"):
+            store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_{feed_id}_schedule")
+            cache = await store.async_load()
+            assert cache is not None
+            cache["loaded_at"] = (now_sydney() - timedelta(days=2)).isoformat()
+            await store.async_save(cache)
+        before = _counts(recorder)
+        stale = await _measure_setup(hass, entry)
+        report("stale-cache", stale, before)
+        assert recorder.count("schedule") == 6
+
+        before = _counts(recorder)
+        reload_metrics = await _measure_reload(hass, entry)
+        report("reload", reload_metrics, before)
+        assert recorder.count("schedule") == 6
+
+    assert len(_states(hass)) == 4
+    assert _has_usable_departures(hass)
+    assert _has_platform_enrichment(hass)
+    assert await hass.config_entries.async_unload(entry.entry_id)

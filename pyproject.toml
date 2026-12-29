@@ -14,13 +14,10 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
-source = [
-  "custom_components.transportnsw_timetables.api",
-  "custom_components.transportnsw_timetables.departure_boards",
-  "custom_components.transportnsw_timetables.gtfs",
-  "custom_components.transportnsw_timetables.tfnsw_realtime",
-]
+source = ["custom_components.transportnsw_timetables"]
 
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
+# Initial full-package report on Python 3.14 was 89%; keep this gate non-regressing.
+fail_under = 89
