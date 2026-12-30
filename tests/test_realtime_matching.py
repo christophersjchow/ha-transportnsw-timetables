@@ -15,7 +15,9 @@ from custom_components.transportnsw_timetables.gtfs import (
     _service_time,
     parse_trip_updates,
 )
+from custom_components.transportnsw_timetables import realtime_matching
 from custom_components.transportnsw_timetables.realtime_matching import (
+    RealtimeStopMatcher,
     ScheduledOccurrence,
     match_stop_update,
     resolve_realtime_updates,
@@ -87,6 +89,42 @@ def test_sequence_matches_repeated_stop_and_sequence_only_updates() -> None:
     assert (
         match_stop_update(sequence_only, repeated[2], repeated).departure_delay == 180
     )
+
+
+def test_compiled_matcher_matches_slow_helper_and_normalizes_once(monkeypatch) -> None:
+    """A reusable index preserves helper results without rescanning updates per call."""
+    day = "20261230"
+    occurrences = (
+        ScheduledOccurrence("TRIP", day, "A", 1, None, None),
+        ScheduledOccurrence("TRIP", day, "B", 2, None, None),
+        ScheduledOccurrence("TRIP", day, "A", 3, None, None),
+    )
+    trip = RealtimeTrip(
+        stops={
+            (1, None): RealtimeStopUpdate(departure_delay=60),
+            "B": RealtimeStopUpdate(arrival_delay=90),
+            (3, "A"): RealtimeStopUpdate(occupancy="low"),
+        }
+    )
+    expected = tuple(
+        match_stop_update(trip, target, occurrences) for target in occurrences
+    )
+    normalize = realtime_matching._normalized_stop_updates
+    calls = 0
+
+    def counted_normalize(value):
+        nonlocal calls
+        calls += 1
+        return normalize(value)
+
+    monkeypatch.setattr(
+        realtime_matching, "_normalized_stop_updates", counted_normalize
+    )
+    matcher = RealtimeStopMatcher(trip, occurrences)
+
+    assert calls == 1
+    assert tuple(matcher.match(target) for target in occurrences) == expected
+    assert calls == 1
 
 
 def test_duplicate_sequence_is_ambiguous_without_unique_combined_identity() -> None:
