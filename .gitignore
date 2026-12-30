@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Home Assistant test harness runtime state
+test-harness/config/.storage/
+test-harness/config/.HA_VERSION
+test-harness/config/.ha_run.lock
+test-harness/config/blueprints/
+test-harness/config/home-assistant.log*
+test-harness/config/home-assistant_v2.db*

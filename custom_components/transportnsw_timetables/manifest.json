@@ -5,6 +5,10 @@
     "@christophersjchow"
   ],
   "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
   "documentation": "https://github.com/christophersjchow/ha-transportnsw-timetables",
   "integration_type": "service",
   "iot_class": "cloud_polling",
@@ -12,5 +16,5 @@
   "requirements": [
     "gtfs-realtime-bindings==3.0.0"
   ],
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

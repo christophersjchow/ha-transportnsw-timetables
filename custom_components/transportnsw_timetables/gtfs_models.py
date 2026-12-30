@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, tzinfo
 
 
@@ -16,6 +16,8 @@ class Stop:
     platform: str
     parent_station: str
     location_type: str
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,7 @@ class Trip:
     service_id: str
     headsign: str
     block_id: str = ""
+    shape_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,17 @@ class StopTime:
     platform: str
     arrival_time: str = ""
     station_id: str = ""
+    shape_dist_traveled: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ShapePoint:
+    """One validated point in a GTFS journey shape."""
+
+    sequence: int
+    latitude: float
+    longitude: float
+    distance_traveled: float | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +85,7 @@ class Journey:
     destination_stop_id: str
     destination_stop_ids: tuple[str, ...] = ()
     destination_name: str = ""
+    journey_name: str = ""
 
     @property
     def all_destination_stop_ids(self) -> tuple[str, ...]:
@@ -92,3 +107,5 @@ class ParsedGtfsSchedule:
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
     missing_stop_ids: frozenset[str]
+    stop_details: dict[str, Stop] = field(default_factory=dict)
+    shapes: dict[str, tuple[ShapePoint, ...]] = field(default_factory=dict)

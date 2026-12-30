@@ -6,7 +6,7 @@ import asyncio
 import base64
 import binascii
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from time import perf_counter
 from typing import Any
@@ -40,6 +40,7 @@ from .gtfs import (
     parse_trip_updates,
     parse_vehicle_positions,
 )
+from .gtfs_route_map import RouteCatalog
 from .departure import Departure
 from .departure_boards import BoardDeparture, merge_platforms, parse_departure_board
 from .ha_compat import start_reauth_if_available
@@ -49,6 +50,7 @@ from .schedule_acquisition import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_ROUTE_MAP_BUILD_CONCURRENCY = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,8 @@ class DepartureSnapshot:
 
     schedule: GtfsSchedule
     departures: dict[str, list[Departure]]
+    route_map_statuses: dict[str, str] = field(default_factory=dict)
+    route_catalogs: dict[str, RouteCatalog] = field(default_factory=dict)
 
 
 class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]]):
@@ -99,6 +103,12 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]])
         }
         self.schedule: GtfsSchedule | None = None
         self.snapshot: DepartureSnapshot | None = None
+        self.route_catalogs: dict[str, RouteCatalog] = {}
+        self.route_map_statuses: dict[str, str] = {}
+        self._route_map_generation = -1
+        self._route_map_started_generation: int | None = None
+        self._route_map_pending: tuple[int, GtfsSchedule] | None = None
+        self._route_map_task: asyncio.Task[None] | None = None
         self._schedule_loaded_at: datetime | None = None
         self._cached_bundle: bytes | None = None
         self._cached_loaded_at: datetime | None = None
@@ -208,9 +218,11 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]])
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
         generation = self._schedule_generation
+        self._prepare_route_map_state(generation)
         departures = await self._async_build_departures()
         self._publish_snapshot(departures)
         self._async_start_optional_refresh(generation)
+        self._async_start_route_map_build(generation, self.schedule)
         return departures
 
     async def _async_refresh_schedule_if_due(self) -> None:
@@ -434,7 +446,122 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]])
     def _publish_snapshot(self, departures: dict[str, list[Departure]]) -> None:
         """Pair the published output with its schedule metadata revision."""
         if self.schedule is not None:
-            self.snapshot = DepartureSnapshot(self.schedule, departures)
+            self.snapshot = DepartureSnapshot(
+                self.schedule,
+                departures,
+                dict(self.route_map_statuses),
+                dict(self.route_catalogs),
+            )
+
+    def _prepare_route_map_state(self, generation: int) -> None:
+        """Invalidate old map data as soon as a schedule revision is accepted."""
+        if generation == self._route_map_generation:
+            return
+        self._route_map_generation = generation
+        self.route_catalogs = {}
+        self.route_map_statuses = {
+            journey_id: "loading" for journey_id in self.journeys
+        }
+
+    def _async_start_route_map_build(
+        self, generation: int, schedule: GtfsSchedule
+    ) -> None:
+        """Queue at most one latest-revision geometry build per coordinator."""
+        if self._stopped or self._route_map_started_generation == generation:
+            return
+        self._route_map_started_generation = generation
+        self._route_map_pending = (generation, schedule)
+        task = self._route_map_task
+        if task is not None and not task.done():
+            return
+        self._route_map_task = self._create_background_task(
+            self._async_run_route_map_builds(),
+            f"{DOMAIN} {self.feed_id} route map build",
+        )
+        self._route_map_task.add_done_callback(self._async_route_map_build_finished)
+
+    async def _async_run_route_map_builds(self) -> None:
+        """Build current catalogs under the process-wide geometry limit."""
+        while self._route_map_pending is not None and not self._stopped:
+            generation, schedule = self._route_map_pending
+            self._route_map_pending = None
+            if not self._is_generation_current(generation):
+                continue
+            semaphore = _route_map_build_semaphore(self.hass)
+            async with semaphore:
+                if not self._is_generation_current(generation):
+                    continue
+                started = perf_counter()
+                try:
+                    catalogs, failed_journeys = await self.hass.async_add_executor_job(
+                        _build_route_catalogs,
+                        schedule,
+                        self.journeys,
+                        self.feed_id,
+                        self.feed_name,
+                    )
+                except Exception as err:  # Optional map work cannot break departures.
+                    if self._is_generation_current(generation):
+                        self.route_catalogs = {}
+                        self.route_map_statuses = {
+                            journey_id: "unavailable" for journey_id in self.journeys
+                        }
+                        _LOGGER.warning(
+                            "Could not prepare route maps for %s (%s)",
+                            self.feed_name,
+                            type(err).__name__,
+                        )
+                else:
+                    if self._is_generation_current(generation):
+                        self.route_catalogs = catalogs
+                        self.route_map_statuses = {
+                            journey_id: (
+                                catalogs[journey_id].status
+                                if journey_id in catalogs
+                                else "unavailable"
+                            )
+                            for journey_id in self.journeys
+                        }
+                        if failed_journeys:
+                            _LOGGER.warning(
+                                "Could not prepare %d route map(s) for %s",
+                                len(failed_journeys),
+                                self.feed_name,
+                            )
+                finally:
+                    _log_stage_duration(self.feed_name, "route map", started)
+            if self._is_generation_current(generation) and self.snapshot is not None:
+                departures = self.snapshot.departures
+                self._publish_snapshot(departures)
+                self.async_set_updated_data(departures)
+
+    def _async_route_map_build_finished(self, task: asyncio.Task[None]) -> None:
+        """Release the task reference and report unexpected build failures."""
+        if self._route_map_task is task:
+            self._route_map_task = None
+        if task.cancelled():
+            return
+        if (err := task.exception()) is not None:
+            _LOGGER.error(
+                "Unexpected route-map build failure for %s",
+                self.feed_name,
+                exc_info=(type(err), err, err.__traceback__),
+            )
+
+    def _create_background_task(self, coroutine: Any, name: str) -> asyncio.Task[None]:
+        """Create a coordinator-owned task across supported HA releases."""
+        if self.config_entry is not None:
+            return self.config_entry.async_create_background_task(
+                self.hass,
+                coroutine,
+                name=name,
+                eager_start=False,
+            )
+        return self.hass.async_create_background_task(
+            coroutine,
+            name,
+            eager_start=False,
+        )
 
     def _is_generation_current(self, generation: int) -> bool:
         """Check that a result still belongs to the active timetable revision."""
@@ -588,6 +715,14 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]])
         """Cancel the optional sequence before the config entry unloads."""
         self._stopped = True
         self._schedule_generation += 1
+        self._route_map_pending = None
+        if self._route_map_task is not None and not self._route_map_task.done():
+            # Do not release the shared semaphore while executor work is still
+            # running. The worker sees the stale generation and discards output.
+            try:
+                await self._route_map_task
+            except asyncio.CancelledError:
+                pass
         await self._async_cancel_task(self._optional_refresh_task)
         await self._async_cancel_task(self._initial_refresh_task)
         await super().async_shutdown()
@@ -669,3 +804,46 @@ def _log_departure_board_summary(
         query_at.isoformat(),
         board_summary,
     )
+
+
+def _route_map_build_semaphore(hass: HomeAssistant) -> asyncio.Semaphore:
+    """Share one bounded geometry-work queue across every account and feed."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    semaphore = domain_data.get("route_map_build_semaphore")
+    if not isinstance(semaphore, asyncio.Semaphore):
+        semaphore = asyncio.Semaphore(_ROUTE_MAP_BUILD_CONCURRENCY)
+        domain_data["route_map_build_semaphore"] = semaphore
+    return semaphore
+
+
+def _build_route_catalogs(
+    schedule: GtfsSchedule,
+    journeys: dict[str, Journey],
+    feed_id: str,
+    feed_name: str,
+) -> tuple[dict[str, RouteCatalog], set[str]]:
+    """Build catalogs with a private matcher and isolate per-journey failures."""
+    map_schedule = GtfsSchedule(
+        stops=schedule.stops,
+        routes=schedule.routes,
+        trips=schedule.trips,
+        stop_times=schedule.stop_times,
+        trip_stop_times=schedule.trip_stop_times,
+        trips_by_block=schedule.trips_by_block,
+        calendar=schedule.calendar,
+        calendar_dates=schedule.calendar_dates,
+        timezone=schedule.timezone,
+        missing_stop_ids=schedule.missing_stop_ids,
+        stop_details=schedule.stop_details,
+        shapes=schedule.shapes,
+    )
+    catalogs: dict[str, RouteCatalog] = {}
+    failed_journeys: set[str] = set()
+    for journey_id, journey in journeys.items():
+        try:
+            catalogs[journey_id] = map_schedule.route_catalog(
+                journey, feed_id, feed_name
+            )
+        except Exception:
+            failed_journeys.add(journey_id)
+    return catalogs, failed_journeys

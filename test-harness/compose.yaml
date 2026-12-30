@@ -1,10 +1,20 @@
 services:
+  fixture-server:
+    image: python:3.13.11-alpine3.22
+    container_name: ha-transportnsw-fixture
+    command: ["python", "/fixture_server/server.py"]
+    volumes:
+      - ./fixture_server:/fixture_server:ro
+
   homeassistant:
     image: ghcr.io/home-assistant/home-assistant:2026.12.3
     container_name: ha-transportnsw-test
     restart: unless-stopped
     environment:
       TZ: Australia/Sydney
+      TFNSW_API_BASE_URL: http://fixture-server:8080
+    depends_on:
+      - fixture-server
     ports:
       - "127.0.0.1:8124:8123"
     volumes:

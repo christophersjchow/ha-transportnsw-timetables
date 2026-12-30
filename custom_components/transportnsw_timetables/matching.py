@@ -12,6 +12,28 @@ if TYPE_CHECKING:
     from .gtfs_models import StopTime, Trip
 
 
+MapMatchKey = tuple[tuple[str, int, int], ...]
+
+
+@dataclass(frozen=True)
+class JourneyLeg:
+    """One continuous trip segment between two scheduled stop occurrences."""
+
+    trip: Trip
+    boarding_stop: StopTime
+    alighting_stop: StopTime
+    stop_times: tuple[StopTime, ...]
+
+    @property
+    def map_match_key(self) -> tuple[str, int, int]:
+        """Return the stable trip and inclusive stop-sequence interval."""
+        return (
+            self.trip.trip_id,
+            self.boarding_stop.sequence,
+            self.alighting_stop.sequence,
+        )
+
+
 @dataclass(frozen=True)
 class JourneyMatch:
     """One scheduled boarding occurrence and its first reachable destination."""
@@ -20,6 +42,23 @@ class JourneyMatch:
     boarding_stop: StopTime
     arrival_trip: Trip
     arrival_stop: StopTime
+    legs: tuple[JourneyLeg, ...] = ()
+
+    @property
+    def map_match_key(self) -> MapMatchKey:
+        """Return the stable ordered trip segments used by the map catalog."""
+        return tuple(leg.map_match_key for leg in self.legs)
+
+
+def _contains_stop_occurrence(
+    trip_stop_times: Sequence[StopTime], selected: StopTime
+) -> bool:
+    """Check an origin index row belongs to the matching trip occurrence."""
+    return any(
+        stop_time.sequence == selected.sequence
+        and stop_time.stop_id == selected.stop_id
+        for stop_time in trip_stop_times
+    )
 
 
 class JourneyMatcher:
@@ -109,21 +148,27 @@ class JourneyMatcher:
             boarding_trip = self._trips.get(boarding_stop.trip_id)
             if boarding_trip is None:
                 continue
+            if not _contains_stop_occurrence(
+                self._trip_stop_times.get(boarding_trip.trip_id, ()), boarding_stop
+            ):
+                continue
             arrival = self._find_arrival(
                 boarding_trip,
+                boarding_stop,
                 boarding_stop.sequence,
                 destination_by_trip,
                 sequences_by_trip,
             )
             if arrival is None:
                 continue
-            arrival_trip, arrival_stop = arrival
+            arrival_trip, arrival_stop, legs = arrival
             matches.append(
                 JourneyMatch(
                     boarding_trip=boarding_trip,
                     boarding_stop=boarding_stop,
                     arrival_trip=arrival_trip,
                     arrival_stop=arrival_stop,
+                    legs=legs,
                 )
             )
 
@@ -134,12 +179,15 @@ class JourneyMatcher:
     def _find_arrival(
         self,
         boarding_trip: Trip,
+        boarding_stop: StopTime,
         sequence_after: int,
         destination_by_trip: Mapping[str, tuple[StopTime, ...]],
         sequences_by_trip: Mapping[str, tuple[int, ...]],
-    ) -> tuple[Trip, StopTime] | None:
-        """Find the earliest destination after boarding, following a block."""
+    ) -> tuple[Trip, StopTime, tuple[JourneyLeg, ...]] | None:
+        """Find the earliest destination and retain the exact trip segments."""
         trip = boarding_trip
+        leg_boarding_stop = boarding_stop
+        legs: list[JourneyLeg] = []
         visited: set[str] = set()
         while True:
             visited.add(trip.trip_id)
@@ -147,7 +195,9 @@ class JourneyMatcher:
             sequences = sequences_by_trip.get(trip.trip_id, ())
             position = bisect_right(sequences, sequence_after)
             if position < len(destination_times):
-                return trip, destination_times[position]
+                arrival_stop = destination_times[position]
+                legs.append(self._journey_leg(trip, leg_boarding_stop, arrival_stop))
+                return trip, arrival_stop, tuple(legs)
 
             if not trip.block_id:
                 return None
@@ -161,6 +211,8 @@ class JourneyMatcher:
             )
             if terminal_seconds is None:
                 return None
+
+            legs.append(self._journey_leg(trip, leg_boarding_stop, terminal))
 
             candidates = self._block_starts.get(
                 (trip.service_id, trip.block_id, terminal_station), ()
@@ -177,7 +229,28 @@ class JourneyMatcher:
                 return None
 
             trip = next_trip
+            leg_boarding_stop = self._trip_stop_times[trip.trip_id][0]
             sequence_after = next_start_sequence - 1
+
+    def _journey_leg(
+        self, trip: Trip, boarding_stop: StopTime, alighting_stop: StopTime
+    ) -> JourneyLeg:
+        """Build an inclusive segment from the trip's validated stop sequence."""
+        trip_stop_times = self._trip_stop_times.get(trip.trip_id, ())
+        boarding_index = next(
+            index
+            for index, stop_time in enumerate(trip_stop_times)
+            if stop_time.sequence == boarding_stop.sequence
+            and stop_time.stop_id == boarding_stop.stop_id
+        )
+        alighting_index = next(
+            index
+            for index, stop_time in enumerate(trip_stop_times)
+            if stop_time.sequence == alighting_stop.sequence
+            and stop_time.stop_id == alighting_stop.stop_id
+        )
+        stop_times = tuple(trip_stop_times[boarding_index : alighting_index + 1])
+        return JourneyLeg(trip, boarding_stop, alighting_stop, stop_times)
 
 
 def gtfs_time_seconds(value: str) -> int | None:

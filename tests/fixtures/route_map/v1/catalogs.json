@@ -1,0 +1,436 @@
+[
+  {
+    "version": 1,
+    "entity_id": "sensor.to_parramatta_departures",
+    "revision": "feed-buses-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Parramatta",
+      "feed_id": "buses",
+      "feed_name": "Buses",
+      "origin": { "stop_id": "O", "name": "Boarding stop" },
+      "destination": {
+        "stop_ids": ["D1", "D2"],
+        "name": "Parramatta Station"
+      }
+    },
+    "variants": [
+      {
+        "id": "variant-550-a",
+        "mode": "bus",
+        "legs": [
+          {
+            "route_id": "route-550",
+            "line": "550",
+            "mode": "bus",
+            "color": "#00B5EF",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.779, 151.040],
+                [-33.788, 151.026],
+                [-33.812, 151.005]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "O",
+                "name": "Boarding stop",
+                "coordinates": [-33.779, 151.040]
+              },
+              {
+                "stop_id": "M",
+                "name": "Intermediate stop",
+                "coordinates": [-33.788, 151.026]
+              },
+              {
+                "stop_id": "D1",
+                "name": "Parramatta Station, Stand A",
+                "coordinates": [-33.812, 151.005]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "variant-625-b",
+        "mode": "bus",
+        "legs": [
+          {
+            "route_id": "route-625",
+            "line": "625",
+            "mode": "bus",
+            "color": "#00B5EF",
+            "geometry_source": "stops",
+            "paths": [
+              [
+                [-33.779, 151.040],
+                [-33.799, 151.022],
+                [-33.816, 151.010]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "O",
+                "name": "Boarding stop",
+                "coordinates": [-33.779, 151.040]
+              },
+              {
+                "stop_id": "M2",
+                "name": "Intermediate stop 2",
+                "coordinates": [-33.799, 151.022]
+              },
+              {
+                "stop_id": "D2",
+                "name": "Parramatta Station, Stand B",
+                "coordinates": [-33.816, 151.010]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.epping_to_central_train_departures",
+    "revision": "feed-sydneytrains-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Central",
+      "feed_id": "sydneytrains",
+      "feed_name": "Sydney Trains",
+      "origin": { "stop_id": "EPP", "name": "Epping Station" },
+      "destination": {
+        "stop_ids": ["CEN1", "CEN2"],
+        "name": "Central Station"
+      }
+    },
+    "variants": [
+      {
+        "id": "variant-t1-all-stops",
+        "mode": "train",
+        "legs": [
+          {
+            "route_id": "route-t1",
+            "line": "T1",
+            "mode": "train",
+            "color": "#F6891F",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.772, 151.081],
+                [-33.798, 151.180],
+                [-33.883, 151.207]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "EPP1",
+                "name": "Epping Station, Platform 1",
+                "platform": "1",
+                "coordinates": [-33.772, 151.081]
+              },
+              {
+                "stop_id": "CHT2",
+                "name": "Chatswood Station, Platform 2",
+                "platform": "2",
+                "coordinates": [-33.798, 151.180]
+              },
+              {
+                "stop_id": "CEN1",
+                "name": "Central Station, Platform 1",
+                "platform": "1",
+                "coordinates": [-33.883, 151.207]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.metro_to_chatswood_departures",
+    "revision": "feed-metro-20261230-01",
+    "status": "partial",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Chatswood",
+      "feed_id": "metro",
+      "feed_name": "Sydney Metro",
+      "origin": { "stop_id": "TAL", "name": "Tallawong Station" },
+      "destination": { "stop_ids": ["CHT"], "name": "Chatswood Station" }
+    },
+    "variants": [
+      {
+        "id": "variant-m1",
+        "mode": "metro",
+        "legs": [
+          {
+            "route_id": "route-m1",
+            "line": "M1",
+            "mode": "metro",
+            "color": "#1189CA",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.693, 150.925],
+                [-33.744, 151.064],
+                [-33.798, 151.180]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "TAL",
+                "name": "Tallawong Station",
+                "coordinates": [-33.693, 150.925]
+              },
+              {
+                "stop_id": "MQU",
+                "name": "Macquarie University Station",
+                "coordinates": null
+              },
+              {
+                "stop_id": "CHT",
+                "name": "Chatswood Station",
+                "coordinates": [-33.798, 151.180]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.circular_quay_to_manly_departures",
+    "revision": "feed-sydneyferries-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Manly",
+      "feed_id": "sydneyferries",
+      "feed_name": "Sydney Ferries",
+      "origin": { "stop_id": "CQ3", "name": "Circular Quay Wharf 3" },
+      "destination": {
+        "stop_ids": ["MAN1", "MAN2"],
+        "name": "Manly"
+      }
+    },
+    "variants": [
+      {
+        "id": "variant-f1",
+        "mode": "ferry",
+        "legs": [
+          {
+            "route_id": "route-f1",
+            "line": "F1",
+            "mode": "ferry",
+            "color": "#0099CC",
+            "geometry_source": "stops",
+            "paths": [
+              [
+                [-33.861, 151.211],
+                [-33.826, 151.250],
+                [-33.797, 151.285]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "CQ3",
+                "name": "Circular Quay Wharf 3",
+                "coordinates": [-33.861, 151.211]
+              },
+              {
+                "stop_id": "TAR",
+                "name": "Taronga Zoo Wharf",
+                "coordinates": [-33.826, 151.250]
+              },
+              {
+                "stop_id": "MAN1",
+                "name": "Manly Wharf 1",
+                "coordinates": [-33.797, 151.285]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.inner_west_light_rail_departures",
+    "revision": "feed-sydney_lightrail_innerwest-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Central",
+      "feed_id": "sydney_lightrail_innerwest",
+      "feed_name": "Sydney Light Rail — Inner West",
+      "origin": { "stop_id": "LILY", "name": "Lilyfield Light Rail" },
+      "destination": { "stop_ids": ["CENL"], "name": "Central Chalmers Street" }
+    },
+    "variants": [
+      {
+        "id": "variant-l1",
+        "mode": "tram",
+        "legs": [
+          {
+            "route_id": "route-l1",
+            "line": "L1",
+            "mode": "tram",
+            "color": "#009B77",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.875, 151.165],
+                [-33.883, 151.194],
+                [-33.883, 151.207]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "LILY",
+                "name": "Lilyfield Light Rail",
+                "coordinates": [-33.875, 151.165]
+              },
+              {
+                "stop_id": "FISH",
+                "name": "Fish Market Light Rail",
+                "coordinates": [-33.883, 151.194]
+              },
+              {
+                "stop_id": "CENL",
+                "name": "Central Chalmers Street",
+                "coordinates": [-33.883, 151.207]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.cbd_southeast_light_rail_departures",
+    "revision": "feed-sydney_lightrail_cbdandsoutheast-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Randwick",
+      "feed_id": "sydney_lightrail_cbdandsoutheast",
+      "feed_name": "Sydney Light Rail — CBD & South East",
+      "origin": { "stop_id": "CENL", "name": "Central Chalmers Street" },
+      "destination": { "stop_ids": ["RAND"], "name": "Randwick Light Rail" }
+    },
+    "variants": [
+      {
+        "id": "variant-l2",
+        "mode": "tram",
+        "legs": [
+          {
+            "route_id": "route-l2",
+            "line": "L2",
+            "mode": "tram",
+            "color": "#009B77",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.883, 151.207],
+                [-33.891, 151.211],
+                [-33.911, 151.241]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "CENL",
+                "name": "Central Chalmers Street",
+                "coordinates": [-33.883, 151.207]
+              },
+              {
+                "stop_id": "CIRC",
+                "name": "Circular Quay Light Rail",
+                "coordinates": [-33.891, 151.211]
+              },
+              {
+                "stop_id": "RAND",
+                "name": "Randwick Light Rail",
+                "coordinates": [-33.911, 151.241]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  },
+  {
+    "version": 1,
+    "entity_id": "sensor.parramatta_light_rail_departures",
+    "revision": "feed-parramatta_lightrail-20261230-01",
+    "status": "ready",
+    "attribution": "Transport for NSW",
+    "journey": {
+      "name": "To Carlingford",
+      "feed_id": "parramatta_lightrail",
+      "feed_name": "Parramatta Light Rail",
+      "origin": { "stop_id": "WESTMEAD", "name": "Westmead Light Rail" },
+      "destination": { "stop_ids": ["CARL"], "name": "Carlingford Light Rail" }
+    },
+    "variants": [
+      {
+        "id": "variant-pl1",
+        "mode": "tram",
+        "legs": [
+          {
+            "route_id": "route-pl1",
+            "line": "PL1",
+            "mode": "tram",
+            "color": "#9B4393",
+            "geometry_source": "shape",
+            "paths": [
+              [
+                [-33.806, 150.989],
+                [-33.812, 151.003],
+                [-33.782, 151.046]
+              ]
+            ],
+            "stops": [
+              {
+                "stop_id": "WESTMEAD",
+                "name": "Westmead Light Rail",
+                "coordinates": [-33.806, 150.989]
+              },
+              {
+                "stop_id": "PARRAMATTA",
+                "name": "Parramatta Square Light Rail",
+                "coordinates": [-33.812, 151.003]
+              },
+              {
+                "stop_id": "CARL",
+                "name": "Carlingford Light Rail",
+                "coordinates": [-33.782, 151.046]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "truncated": false,
+    "omitted_variant_count": 0
+  }
+]

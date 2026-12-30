@@ -27,6 +27,7 @@ class Departure:
     occupancy_breakdowns: tuple[dict[str, Any], ...] = ()
     arrival_scheduled: datetime | None = None
     arrival_estimated: datetime | None = None
+    map_match_key: tuple[tuple[str, int, int], ...] | None = None
 
 
 def format_departures_v2(departures: list[Departure]) -> list[dict[str, Any]]:

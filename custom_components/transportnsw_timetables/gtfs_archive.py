@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import zipfile
 import zlib
@@ -217,6 +218,7 @@ def _stop(row: dict[str, str]) -> Stop | None:
     name = _cell(row, "stop_name")
     if not stop_id or not name:
         return None
+    latitude, longitude = _stop_coordinates(row)
     return Stop(
         stop_id=stop_id,
         name=name,
@@ -224,7 +226,33 @@ def _stop(row: dict[str, str]) -> Stop | None:
         platform=normalize_platform(_cell(row, "platform_code")),
         parent_station=_cell(row, "parent_station"),
         location_type=_cell(row, "location_type"),
+        latitude=latitude,
+        longitude=longitude,
     )
+
+
+def _stop_coordinates(
+    row: Mapping[str, str | None],
+) -> tuple[float | None, float | None]:
+    """Return a valid WGS84 coordinate pair or an absent map location."""
+    latitude = _coordinate(_cell(row, "stop_lat"), -90, 90)
+    longitude = _coordinate(_cell(row, "stop_lon"), -180, 180)
+    if latitude is None or longitude is None:
+        return None, None
+    return latitude, longitude
+
+
+def _coordinate(value: str, minimum: int, maximum: int) -> float | None:
+    """Parse a finite coordinate within one inclusive WGS84 axis range."""
+    if not value:
+        return None
+    try:
+        coordinate = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(coordinate) or not minimum <= coordinate <= maximum:
+        return None
+    return coordinate
 
 
 def available_stops(bundle: bytes) -> list[Stop]:

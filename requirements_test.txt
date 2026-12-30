@@ -2,6 +2,7 @@ coverage==7.18.0
 gtfs-realtime-bindings==3.0.0
 pytest==9.2.0
 pytest-homeassistant==2026.12.3
+home-assistant-frontend==20261125.7
 # pytest-homeassistant's Bluetooth fixture still patches recover_adapter.
 habluetooth==9.0.0
 ruff==0.17.8

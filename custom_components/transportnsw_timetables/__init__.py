@@ -8,13 +8,14 @@ import logging
 import os
 
 from aiohttp import ClientSession
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_API_KEY,
@@ -30,6 +31,12 @@ from .const import (
 from .coordinator import TransportNSWCoordinator
 from .gtfs import Journey
 from .ha_compat import get_subentries_of_type, start_reauth_if_available
+from .lovelace import (
+    async_register_card_static_path,
+    register_card_module,
+    remove_card_module,
+)
+from .route_map_ws import async_register_route_map_command
 from .schedule_acquisition import async_get_schedule_acquisition
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -44,6 +51,13 @@ class TransportNSWData:
 
 
 TransportNSWConfigEntry = ConfigEntry[TransportNSWData]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the card resource and authenticated route-map command."""
+    await async_register_card_static_path(hass)
+    async_register_route_map_command(hass)
+    return True
 
 
 async def async_setup_entry(
@@ -68,6 +82,7 @@ async def async_setup_entry(
                 if isinstance(stop_id, str) and stop_id
             ),
             destination_name=subentry.data.get(CONF_DESTINATION_NAME, ""),
+            journey_name=subentry.title,
         )
 
     coordinators: dict[str, TransportNSWCoordinator] = {}
@@ -95,6 +110,7 @@ async def async_setup_entry(
     await _async_wait_for_first_usable_feed(hass, entry, coordinators)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    register_card_module(hass)
     return True
 
 
@@ -173,7 +189,18 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: TransportNSWConfigEntry
 ) -> bool:
     """Unload all journey sensors."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    runtime_data = getattr(entry, "runtime_data", None)
+    for coordinator in getattr(runtime_data, "coordinators", {}).values():
+        await coordinator.async_shutdown()
+    if not any(
+        other.state is ConfigEntryState.LOADED
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        remove_card_module(hass)
+    return True
 
 
 async def async_reload_entry(

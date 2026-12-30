@@ -61,6 +61,16 @@ def test_departures_v2_omits_unavailable_values(departure: Departure) -> None:
     assert "arrival_estimated" not in row
 
 
+def test_departures_v2_keeps_internal_map_match_key_private(
+    departure: Departure,
+) -> None:
+    """The map identity stays on typed departures and outside the v2 row."""
+    mapped = replace(departure, map_match_key=(("trip-1", 2, 8),))
+
+    assert mapped.map_match_key == (("trip-1", 2, 8),)
+    assert "map_match_key" not in format_departures_v2([mapped])[0]
+
+
 def test_departures_v2_omits_bus_stands_but_keeps_other_platforms(
     departure: Departure,
 ) -> None:

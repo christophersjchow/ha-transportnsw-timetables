@@ -18,10 +18,12 @@ from .gtfs_models import (
     DestinationStopGroup,
     Journey,
     Route,
+    ShapePoint,
     Stop,
     StopTime,
     Trip,
 )
+from .gtfs_route_map import RouteCatalog, build_route_catalog, route_type_to_mode
 from .gtfs_schedule_loader import load_schedule
 from .gtfs_time import _estimated_time as _estimated_time
 from .gtfs_time import _service_time as _service_time
@@ -232,6 +234,8 @@ class GtfsSchedule:
     calendar_dates: dict[date, dict[str, int]]
     timezone: tzinfo
     missing_stop_ids: frozenset[str] = frozenset()
+    stop_details: dict[str, Stop] = field(default_factory=dict)
+    shapes: dict[str, tuple[ShapePoint, ...]] = field(default_factory=dict)
     _matcher: JourneyMatcher | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -251,6 +255,8 @@ class GtfsSchedule:
             calendar_dates=parsed.calendar_dates,
             timezone=parsed.timezone,
             missing_stop_ids=parsed.missing_stop_ids,
+            stop_details=parsed.stop_details,
+            shapes=parsed.shapes,
         )
 
     def match(
@@ -278,6 +284,23 @@ class GtfsSchedule:
         return any(
             match.boarding_trip.route_id in self.routes
             for match in self.match(origin_stop_id, destination_stop_ids)
+        )
+
+    def route_catalog(
+        self,
+        journey: Journey,
+        feed_id: str,
+        feed_name: str | None = None,
+        *,
+        journey_name: str | None = None,
+    ) -> RouteCatalog:
+        """Build map paths with the same direct matches as the departure sensor."""
+        return build_route_catalog(
+            self,
+            journey,
+            feed_id,
+            feed_name,
+            journey_name=journey_name,
         )
 
     def journeys(
@@ -335,14 +358,4 @@ class GtfsSchedule:
 
 def _route_mode(route_type: int) -> str:
     """Map base and TfNSW extended route types to Departures card modes."""
-    if route_type == 0 or 900 <= route_type < 1000:
-        return "tram"
-    if route_type == 1 or 400 <= route_type < 500:
-        return "metro"
-    if route_type == 2 or 100 <= route_type < 200:
-        return "train"
-    if route_type == 4 or 1000 <= route_type < 1100:
-        return "ferry"
-    if route_type == 3 or 700 <= route_type < 800:
-        return "bus"
-    return "other"
+    return route_type_to_mode(route_type)
