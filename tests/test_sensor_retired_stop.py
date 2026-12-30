@@ -12,6 +12,8 @@ from custom_components.transportnsw_timetables.const import (
     CONF_JOURNEY_NAME,
     CONF_ORIGIN_STOP_ID,
 )
+from custom_components.transportnsw_timetables.coordinator import DepartureSnapshot
+from custom_components.transportnsw_timetables.departure import format_departures_v2
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import TransportNSWJourneySensor
 from tests.helpers import now_sydney, schedule_bundle
@@ -40,9 +42,9 @@ def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> 
         ("PAR_A1", "PAR_A2"),
         "Parramatta Station",
     )
-    departures = schedule.journeys(now_sydney(), {}, {journey.journey_id: journey})[
-        journey.journey_id
-    ]
+    departures = schedule.departure_values(
+        now_sydney(), {}, {journey.journey_id: journey}
+    )[journey.journey_id]
     subentry = SimpleNamespace(
         subentry_id=journey.journey_id,
         title="To Parramatta Station",
@@ -55,10 +57,12 @@ def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> 
             CONF_JOURNEY_NAME: "",
         },
     )
-    sensor = TransportNSWJourneySensor(
-        SimpleNamespace(schedule=schedule, data={subentry.subentry_id: departures}),
-        subentry,
+    coordinator = SimpleNamespace(
+        schedule=schedule,
+        data={subentry.subentry_id: departures},
+        snapshot=DepartureSnapshot(schedule, {subentry.subentry_id: departures}),
     )
+    sensor = TransportNSWJourneySensor(coordinator, subentry)
 
     attributes = sensor.extra_state_attributes
 
@@ -69,8 +73,12 @@ def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> 
     assert attributes["destination_stop_id"] == "PAR_A1"
     assert attributes["destination_stop_ids"] == ["PAR_A1", "PAR_A2"]
     assert attributes["destination_name"] == "Parramatta Station"
-    assert attributes["departures"] == departures
+    assert attributes["departures"] == format_departures_v2(departures)
     assert {item["line"] for item in attributes["departures"]} == {"625"}
     assert all(
         item["headsign"] == "Parramatta Station" for item in attributes["departures"]
     )
+    original_unique_id = sensor._attr_unique_id
+    subentry.title = "Renamed trip"
+    assert sensor.device_info["name"] == "Renamed trip"
+    assert sensor._attr_unique_id == original_unique_id == journey.journey_id

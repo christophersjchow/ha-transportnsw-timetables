@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from custom_components.transportnsw_timetables.departure import Departure
+from custom_components.transportnsw_timetables.departure import format_departures_v2
 from custom_components.transportnsw_timetables.departure_boards import (
     BoardDeparture,
     merge_platforms,
@@ -15,6 +17,7 @@ from custom_components.transportnsw_timetables.departure_boards import (
     parse_stop_finder,
     summarize_stop_finder,
 )
+from custom_components.transportnsw_timetables.platforms import normalize_platform
 
 
 def _event(
@@ -32,6 +35,27 @@ def _event(
             "properties": {"platform": platform},
         },
     }
+
+
+def _departure(
+    line: str,
+    mode: str,
+    when: str,
+    platform: str | None = None,
+) -> Departure:
+    """Build a typed fixture for platform-enrichment tests."""
+    scheduled = datetime.fromisoformat(when)
+    return Departure(
+        id=f"tfnsw:test:{line}",
+        line=line,
+        mode=mode,
+        origin="Epping Station",
+        headsign="Parramatta Station",
+        scheduled=scheduled,
+        estimated=scheduled,
+        realtime=False,
+        platform=platform,
+    )
 
 
 def test_parse_departure_board_reads_platform_and_ignores_incomplete_events() -> None:
@@ -117,7 +141,7 @@ def test_parse_departure_board_strips_platform_prefix_from_property() -> None:
 
 @pytest.mark.parametrize(
     ("api_platform", "expected"),
-    [("PTA3", "3"), ("EPG6", "6")],
+    [("PTA3", "3"), ("EPG6", "6"), ("WHF3", "WHF3"), ("A1", "A1")],
 )
 def test_parse_departure_board_strips_station_prefix_from_platform_code(
     api_platform: str, expected: str
@@ -129,6 +153,12 @@ def test_parse_departure_board_strips_station_prefix_from_platform_code(
         parse_departure_board(json.dumps({"stopEvents": [event]}).encode())[0].platform
         == expected
     )
+
+
+def test_platform_normalization_keeps_named_wharf_labels() -> None:
+    """Only known station prefixes and explicit platform labels are shortened."""
+    assert normalize_platform("Cockatoo Island Wharf") == "Cockatoo Island Wharf"
+    assert normalize_platform("Platform Wharf 4") == "Wharf 4"
 
 
 def test_parse_departure_board_rejects_invalid_json_or_shape() -> None:
@@ -345,24 +375,11 @@ def test_summarize_stop_finder_handles_invalid_and_empty_results() -> None:
 def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None:
     """The closest matching board event updates a trip without guessing between platforms."""
     departures = [
-        {
-            "line": "T1",
-            "mode": "train",
-            "scheduled": "2026-12-29T13:14:00+11:00",
-            "platform": "1",
-        },
-        {
-            "line": "T1",
-            "mode": "train",
-            "scheduled": "2026-12-29T13:21:00+11:00",
-        },
-        {
-            "line": "M1",
-            "mode": "metro",
-            "scheduled": "2026-12-29T13:14:00+11:00",
-        },
-        {"line": "X1", "scheduled": "2026-12-29T13:14:00+11:00"},
-        {"line": None, "scheduled": "2026-12-29T13:14:00+11:00"},
+        _departure("T1", "train", "2026-12-29T13:14:00+11:00", "1"),
+        _departure("T1", "train", "2026-12-29T13:21:00+11:00"),
+        _departure("M1", "metro", "2026-12-29T13:14:00+11:00"),
+        _departure("X1", "other", "2026-12-29T13:14:00+11:00"),
+        _departure("T1", "train", "2026-12-29T13:14:00+11:00"),
     ]
     board = [
         BoardDeparture(
@@ -393,38 +410,35 @@ def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None
 
     actual = merge_platforms(departures, board)
 
-    assert [item.get("platform") for item in actual] == ["1", "4", "5", None, None]
-    assert departures[0]["platform"] == "1"
+    assert [item.platform for item in actual] == ["1", "4", "5", None, None]
+    assert departures[0].platform == "1"
 
 
 def test_merge_platforms_with_no_board_leaves_departures_unchanged() -> None:
     """No platform data means the existing timetable values pass through."""
-    departures = [{"line": "T1", "platform": "1"}]
+    departures = [_departure("T1", "train", "2026-12-29T13:14:00+11:00", "1")]
 
     assert merge_platforms(departures, []) is departures
 
 
-def test_merge_platforms_removes_bus_stands_without_board_data() -> None:
-    """Generic bus stand codes are not exposed as platform values."""
+def test_departures_v2_suppresses_bus_stands_without_changing_typed_data() -> None:
+    """The output boundary suppresses bus stands while typed data stays intact."""
     departures = [
-        {"line": "550", "mode": "bus", "platform": "X1"},
-        {"line": "T1", "mode": "train", "platform": "1"},
+        _departure("550", "bus", "2026-12-29T13:14:00+11:00", "X1"),
+        _departure("T1", "train", "2026-12-29T13:14:00+11:00", "1"),
     ]
 
     actual = merge_platforms(departures, [])
 
-    assert [item.get("platform") for item in actual] == [None, "1"]
+    assert [item.platform for item in actual] == ["X1", "1"]
+    rows = format_departures_v2(actual)
+    assert "platform" not in rows[0]
+    assert rows[1]["platform"] == "1"
 
 
 def test_merge_platforms_does_not_add_a_bus_stand_from_live_board() -> None:
     """A departure board's generic platform field is ignored for bus routes."""
-    departures = [
-        {
-            "line": "550",
-            "mode": "bus",
-            "scheduled": "2026-12-29T13:14:00+11:00",
-        }
-    ]
+    departures = [_departure("550", "bus", "2026-12-29T13:14:00+11:00")]
     board = [
         BoardDeparture(
             "550",
@@ -434,4 +448,4 @@ def test_merge_platforms_does_not_add_a_bus_stand_from_live_board() -> None:
         )
     ]
 
-    assert "platform" not in merge_platforms(departures, board)[0]
+    assert merge_platforms(departures, board)[0].platform is None
