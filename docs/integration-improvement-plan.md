@@ -210,7 +210,8 @@ Minimum-version smoke check:
 python -m pip install -r requirements_test_min_ha.txt
 python -m pytest -q \
   tests/test_config_flow.py::test_flow_compiles_search_once_and_checks_routes_in_executor \
-  tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor
+  tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor \
+  tests/test_integration.py::test_cold_schedule_auth_failure_uses_home_assistant_reauth
 ```
 
 After A changes coverage scope, use its documented split reports and gates. Include GitHub Actions Python checks, hassfest and HACS results. A passing Compose configuration check alone does not exercise setup, rendering or live provider behaviour.
