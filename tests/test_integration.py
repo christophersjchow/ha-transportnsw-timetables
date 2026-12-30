@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState, SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.transportnsw_timetables.const import (
     CONF_API_KEY,
@@ -33,6 +32,7 @@ from custom_components.transportnsw_timetables.tfnsw_realtime import (
     TRIP_CANCELED,
 )
 from custom_components.transportnsw_timetables.api import TfNSWApiError
+from tests.ha_compat import MockConfigEntry
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
 from tests.helpers import (

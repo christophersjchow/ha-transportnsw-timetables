@@ -13,8 +13,9 @@ import pytest
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
-from pytest_homeassistant.common import MockConfigEntry
 from unittest.mock import patch
+
+from tests.ha_compat import MockConfigEntry
 
 from custom_components.transportnsw_timetables.const import (
     CONF_API_KEY,

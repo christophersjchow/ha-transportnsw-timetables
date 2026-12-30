@@ -1,3 +1,4 @@
 gtfs-realtime-bindings==3.0.0
-pytest==8.3.5
-pytest-homeassistant==2025.3.0
+pytest==8.3.4
+# Minimum-only legacy plugin release targeting Home Assistant 2025.3.0.
+pytest-homeassistant-custom-component==0.13.221
