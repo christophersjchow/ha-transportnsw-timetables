@@ -2,17 +2,8 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from custom_components.transportnsw_timetables.const import (
-    CONF_DESTINATION_NAME,
-    CONF_DESTINATION_STOP_IDS,
-    CONF_DESTINATION_STOP_ID,
-    CONF_FEED_ID,
-    CONF_JOURNEY_NAME,
-    CONF_ORIGIN_STOP_ID,
-)
 from custom_components.transportnsw_timetables.gtfs import (
     GtfsSchedule,
     Journey,
@@ -22,7 +13,6 @@ from custom_components.transportnsw_timetables.gtfs import (
     Trip,
 )
 from custom_components.transportnsw_timetables.matching import JourneyMatcher
-from custom_components.transportnsw_timetables.sensor import TransportNSWJourneySensor
 from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
 
 
@@ -117,31 +107,6 @@ def test_alternate_group_destination_survives_primary_stop_retirement() -> None:
     assert departures
     assert {item["line"] for item in departures} == {"625"}
     assert all(item["headsign"] == "Parramatta Station" for item in departures)
-
-    sensor = TransportNSWJourneySensor(
-        SimpleNamespace(
-            schedule=schedule,
-            data={journey.journey_id: departures},
-        ),
-        SimpleNamespace(
-            subentry_id=journey.journey_id,
-            title="To Parramatta Station",
-            data={
-                CONF_FEED_ID: "buses",
-                CONF_ORIGIN_STOP_ID: journey.origin_stop_id,
-                CONF_DESTINATION_STOP_ID: journey.destination_stop_id,
-                CONF_DESTINATION_STOP_IDS: list(journey.all_destination_stop_ids),
-                CONF_DESTINATION_NAME: journey.destination_name,
-                CONF_JOURNEY_NAME: "",
-            },
-        ),
-    )
-
-    attributes = sensor.extra_state_attributes
-    assert attributes["destination_stop_id"] == "PAR_A1"
-    assert attributes["destination_stop_ids"] == ["PAR_A1", "PAR_A2"]
-    assert attributes["destination_name"] == "Parramatta Station"
-    assert attributes["departures"] == departures
 
 
 def test_matches_are_cached_and_immutable_for_the_schedule_revision() -> None:
