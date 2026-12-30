@@ -28,7 +28,6 @@ class _SelectedStops:
     """Station lookup data needed by the selected-stop loading phases."""
 
     stops: dict[str, Stop]
-    options: list[Stop]
     stop_lookup: dict[str, Stop]
     missing_stop_ids: frozenset[str]
     stop_to_station: dict[str, str]
@@ -103,10 +102,6 @@ def load_schedule(bundle: bytes, selected_stop_ids: set[str]) -> ParsedGtfsSched
 
     return ParsedGtfsSchedule(
         stops=selected_stops.stops,
-        stop_options=sorted(
-            selected_stops.options,
-            key=lambda stop: (stop.name.casefold(), stop.stop_id),
-        ),
         routes=routes,
         trips=loaded_trips.trips,
         stop_times=stop_times,
@@ -128,13 +123,11 @@ def _load_selected_stops(
         raise GtfsArchiveError("The timetable archive has no usable stops")
 
     stop_lookup = {stop.stop_id: stop for stop in all_stops}
-    options = [
-        stop
-        for stop in all_stops
-        if stop.location_type == "1" or not stop.parent_station
-    ]
     stops = {
-        stop.stop_id: stop for stop in options if stop.stop_id in selected_stop_ids
+        stop.stop_id: stop
+        for stop in all_stops
+        if stop.stop_id in selected_stop_ids
+        and (stop.location_type == "1" or not stop.parent_station)
     }
     missing_stop_ids = selected_stop_ids.difference(stop_lookup)
     stop_to_station = {
@@ -142,7 +135,6 @@ def _load_selected_stops(
     }
     return _SelectedStops(
         stops=stops,
-        options=options,
         stop_lookup=stop_lookup,
         missing_stop_ids=frozenset(missing_stop_ids),
         stop_to_station=stop_to_station,

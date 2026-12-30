@@ -15,7 +15,8 @@ def test_loader_returns_typed_schedule_used_by_compatibility_facade() -> None:
 
     assert isinstance(parsed, ParsedGtfsSchedule)
     assert parsed.stops == schedule.stops
-    assert parsed.stop_options == schedule.stop_options
+    assert not hasattr(parsed, "stop_options")
+    assert not hasattr(schedule, "stop_options")
     assert parsed.routes == schedule.routes
     assert parsed.trips == schedule.trips
     assert parsed.stop_times == schedule.stop_times
