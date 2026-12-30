@@ -11,7 +11,7 @@ The following work is implemented in the current proposed stack. Every listed PR
 - **K · GTFS decomposition:** implemented across stacked PRs #15–#18 (open).
 - **I · Profiled optimisations:** implemented in PR #19 (open).
 - **I2 · Remove unused retained stop options:** implemented in PR #20 (open).
-- **J · Minimum-version compatibility, harness and release checks:** implemented on branch `integration/harness-release-compat`, stacked after PR #20 and not yet published.
+- **J · Minimum-version compatibility, harness and release checks:** implemented in PR #21 (open), stacked after PR #20.
 
 ## What to preserve
 
