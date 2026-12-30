@@ -50,7 +50,7 @@ To verify the minimum supported runtime locally, create a Python 3.13 environmen
 python -m pytest -q \
   tests/test_config_flow.py::test_flow_compiles_search_once_and_checks_routes_in_executor \
   tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor \
-  tests/test_integration.py::test_cold_schedule_auth_failure_uses_home_assistant_reauth
+  tests/test_integration.py::test_auth_failed_feed_starts_reauth_while_healthy_feed_loads
 ```
 
 This smoke check imports the integration, executes a config flow, and sets up a real Home Assistant config entry with a journey subentry and sensor using synthetic data. It makes no provider requests.
