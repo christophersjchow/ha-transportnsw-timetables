@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import hashlib
+import io
 import json
 import os
 import statistics
 import time
 import tracemalloc
+import zipfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
+from custom_components.transportnsw_timetables.gtfs import (
+    GtfsSchedule,
+    Journey,
+    build_stop_search_index,
+)
 from tests.helpers import block_schedule_bundle, scaling_schedule_bundle
 
 SELECTED_STOPS = {"O", "M", "D"}
@@ -59,6 +67,23 @@ async def _event_loop_delay(bundle: bytes) -> float:
     return maximum_delay * 1000
 
 
+async def _concurrent_parse_memory(bundles: tuple[bytes, ...]) -> tuple[int, int]:
+    """Return retained and peak traced memory for concurrent schedule parses."""
+    tracemalloc.start()
+    try:
+        schedules = await asyncio.gather(
+            *(
+                asyncio.to_thread(GtfsSchedule.from_zip, bundle, SELECTED_STOPS)
+                for bundle in bundles
+            )
+        )
+        retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        assert len(schedules) == len(bundles)
+        return retained_bytes, peak_bytes
+    finally:
+        tracemalloc.stop()
+
+
 def _profile_static() -> None:
     """Report parse, query, memory and loop measurements for synthetic archives."""
     for trip_count in (100, 500, 1000):
@@ -98,6 +123,10 @@ def _profile_static() -> None:
                 sort_keys=True,
             )
         )
+
+    _profile_selected_stop_time_validation()
+    _profile_concurrent_parse_memory()
+    _profile_repeated_stop_index_builds()
 
     feature_bundle = scaling_schedule_bundle(100)
     feature_schedule = GtfsSchedule.from_zip(feature_bundle, SELECTED_STOPS)
@@ -144,6 +173,128 @@ def _profile_static() -> None:
             sort_keys=True,
         )
     )
+
+
+def _profile_selected_stop_time_validation() -> None:
+    """Measure parsing selected rows at scales useful for loader comparisons."""
+    for trip_count in (1000, 5000, 10000):
+        bundle = scaling_schedule_bundle(
+            trip_count, route_ids=("550",), repeated_origin=False
+        )
+
+        def parse() -> GtfsSchedule:
+            return GtfsSchedule.from_zip(bundle, SELECTED_STOPS)
+
+        schedule = parse()
+        parse_ms = _measure(parse, repetitions=7)
+        query_ms = _measure(
+            lambda: schedule.journeys(SERVICE_NOW, {}, SCALE_JOURNEY),
+            repetitions=5,
+        )
+        departures = schedule.journeys(SERVICE_NOW, {}, SCALE_JOURNEY)
+        tracemalloc.start()
+        measured_schedule = parse()
+        retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        print(
+            json.dumps(
+                {
+                    "scenario": "selected-stop-time-validation",
+                    "trips_per_route": trip_count,
+                    "selected_stops": len(SELECTED_STOPS),
+                    "parse_median_ms": round(parse_ms, 3),
+                    "query_median_ms": round(query_ms, 3),
+                    "returned_departures": sum(map(len, departures.values())),
+                    "retained_tracemalloc_bytes": retained_bytes,
+                    "peak_tracemalloc_bytes": peak_bytes,
+                    "schedule_sha256": hashlib.sha256(
+                        repr(measured_schedule).encode()
+                    ).hexdigest(),
+                    "matches_warm_schedule": measured_schedule == schedule,
+                    "http_requests": 0,
+                },
+                sort_keys=True,
+            )
+        )
+
+
+def _profile_concurrent_parse_memory() -> None:
+    """Measure three concurrent parses with a synthetic 10,000-trip feed each."""
+    bundles = tuple(
+        scaling_schedule_bundle(10_000, route_ids=(route_id,))
+        for route_id in ("T1", "M1", "550")
+    )
+    retained_bytes, peak_bytes = asyncio.run(_concurrent_parse_memory(bundles))
+    print(
+        json.dumps(
+            {
+                "scenario": "concurrent-feed-parse-memory",
+                "feeds": len(bundles),
+                "trips_per_feed": 10_000,
+                "retained_tracemalloc_bytes": retained_bytes,
+                "peak_tracemalloc_bytes": peak_bytes,
+                "http_requests": 0,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+def _profile_repeated_stop_index_builds() -> None:
+    """Measure independent wizard flows rebuilding an index from one archive."""
+    for stop_count in (1000, 10_000):
+        bundle = _stop_index_bundle(stop_count)
+        index = build_stop_search_index(bundle)
+        build_ms = _measure(lambda: build_stop_search_index(bundle), repetitions=7)
+        tracemalloc.start()
+        measured_index = build_stop_search_index(bundle)
+        retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        print(
+            json.dumps(
+                {
+                    "scenario": "repeated-stop-index-build",
+                    "selectable_stops": len(index.stops),
+                    "independent_flow_build_median_ms": round(build_ms, 3),
+                    "retained_tracemalloc_bytes": retained_bytes,
+                    "peak_tracemalloc_bytes": peak_bytes,
+                    "index_size_matches": len(measured_index.stops) == len(index.stops),
+                    "http_requests": 0,
+                },
+                sort_keys=True,
+            )
+        )
+
+
+def _stop_index_bundle(stop_count: int) -> bytes:
+    """Build an offline ZIP containing selectable stand rows."""
+    table = io.StringIO(newline="")
+    writer = csv.writer(table)
+    writer.writerow(
+        (
+            "stop_id",
+            "stop_name",
+            "stop_code",
+            "platform_code",
+            "parent_station",
+            "location_type",
+        )
+    )
+    writer.writerows(
+        (
+            str(index),
+            f"Example {index // 2}, Stand {index % 2}",
+            "",
+            "",
+            "",
+            "0",
+        )
+        for index in range(stop_count)
+    )
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("feed/stops.txt", table.getvalue())
+    return output.getvalue()
 
 
 def main() -> int:
