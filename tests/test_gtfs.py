@@ -31,6 +31,7 @@ from custom_components.transportnsw_timetables.gtfs import (
     _service_time,
     _stop,
     available_stops,
+    build_stop_search_index,
     group_destination_stops,
     parse_trip_updates,
     parse_vehicle_positions,
@@ -312,6 +313,24 @@ def test_search_stops_matches_name_code_and_id_with_limit() -> None:
     assert search_stops(stops, "EPP", 10)[0].stop_id == "EPP"
     assert search_stops(stops, " ", 10) == []
     assert search_stops(stops, "e", 1) == stops[:1]
+
+
+def test_stop_search_index_preserves_bounded_matches_and_complete_groups() -> None:
+    """Precomputed search stays ordered and a matched stand returns its place."""
+    bundle = schedule_bundle(
+        include_route_625=True,
+        separate_bus_stands=True,
+        separate_bus_origin=True,
+    )
+    index = build_stop_search_index(bundle)
+
+    matches = index.search("stand a1", 1)
+    assert [stop.stop_id for stop in matches] == ["PAR_A1"]
+    assert index.search("stand a1", 0) == []
+    assert index.destination_groups_for({"PAR_A1"}) == [
+        DestinationStopGroup("PAR", "Parramatta Station", ("PAR", "PAR_A1", "PAR_A2"))
+    ]
+    assert index.search_destinations("parramatta", 10, exclude_stop_id="PAR")[1] == []
 
 
 def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
