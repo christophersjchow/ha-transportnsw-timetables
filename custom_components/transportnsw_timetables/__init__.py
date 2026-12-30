@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import logging
 import os
 
 from aiohttp import ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -30,6 +32,7 @@ from .gtfs import Journey
 from .schedule_acquisition import async_get_schedule_acquisition
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -82,24 +85,81 @@ async def async_setup_entry(
             entry.entry_id,
             feed_id,
             schedule_acquisition=schedule_acquisition,
+            config_entry=entry,
         )
         coordinators[feed_id] = coordinator
 
-    # Fetching one feed must not make every other configured feed wait on it.
-    try:
-        async with asyncio.TaskGroup() as task_group:
-            for feed_id, coordinator in coordinators.items():
-                task_group.create_task(
-                    coordinator.async_config_entry_first_refresh(),
-                    name=f"{DOMAIN} {feed_id} first refresh",
-                )
-    except* Exception as err:
-        raise err.exceptions[0] from err
-
     entry.runtime_data = TransportNSWData(coordinators)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    await _async_wait_for_first_usable_feed(hass, entry, coordinators)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _async_wait_for_first_usable_feed(
+    hass: HomeAssistant,
+    entry: TransportNSWConfigEntry,
+    coordinators: dict[str, TransportNSWCoordinator],
+) -> None:
+    """Wait for one feed, or preserve the setup error if all feeds fail."""
+    if not coordinators:
+        return
+    tasks = {}
+    for feed_id, coordinator in coordinators.items():
+        task = entry.async_create_background_task(
+            hass,
+            _async_first_refresh(feed_id, coordinator),
+            name=f"{DOMAIN} {feed_id} first refresh",
+            eager_start=True,
+        )
+        coordinator._initial_refresh_task = task
+        tasks[feed_id] = task
+
+    pending = set(tasks.values())
+    failures = []
+    while pending:
+        completed, pending = await asyncio.wait(
+            pending, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in completed:
+            if task.cancelled():
+                raise asyncio.CancelledError
+            if task.result() is None:
+                return
+            failures.append(task.result())
+
+    # Retain Home Assistant's native auth and setup-retry behavior when none
+    # of the configured feeds can provide a cold schedule.
+    auth_error = next(
+        (error for error in failures if isinstance(error, ConfigEntryAuthFailed)),
+        None,
+    )
+    raise auth_error or failures[0]
+
+
+async def _async_first_refresh(
+    feed_id: str, coordinator: TransportNSWCoordinator
+) -> Exception | None:
+    """Try a feed's required first schedule without blocking sibling feeds."""
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except Exception as err:
+        if isinstance(err, ConfigEntryAuthFailed):
+            _LOGGER.error(
+                "TfNSW schedule authentication failed for feed %s; other feeds "
+                "will continue independently",
+                feed_id,
+            )
+        else:
+            _LOGGER.warning(
+                "TfNSW schedule is unavailable for feed %s; it will retry "
+                "independently: %s",
+                feed_id,
+                err,
+            )
+        return err
+    return None
 
 
 async def async_unload_entry(

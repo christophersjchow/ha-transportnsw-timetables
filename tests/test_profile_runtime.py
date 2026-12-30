@@ -122,6 +122,15 @@ def _has_platform_enrichment(hass: HomeAssistant) -> bool:
     )
 
 
+async def _await_entry_tasks(entry: MockConfigEntry) -> None:
+    """Include scheduled and live publication in the opt-in timing sample."""
+    for coordinator in entry.runtime_data.coordinators.values():
+        if task := coordinator._initial_refresh_task:
+            await asyncio.wait_for(task, timeout=10)
+        if task := coordinator._optional_refresh_task:
+            await asyncio.wait_for(task, timeout=10)
+
+
 def _counts(recorder: ScriptedFeedRecorder) -> dict[str, int]:
     """Return request counts split by feed and endpoint."""
     feeds = ("sydneytrains", "metro", "buses")
@@ -163,6 +172,7 @@ async def _measure_setup(
         assert await asyncio.wait_for(
             hass.config_entries.async_setup(entry.entry_id), timeout=10
         )
+        await _await_entry_tasks(entry)
     finally:
         monitor_done.set()
         await monitor_task
@@ -216,6 +226,7 @@ async def _measure_reload(
         assert await asyncio.wait_for(
             hass.config_entries.async_reload(entry.entry_id), timeout=10
         )
+        await _await_entry_tasks(entry)
     finally:
         monitor_done.set()
         await monitor_task

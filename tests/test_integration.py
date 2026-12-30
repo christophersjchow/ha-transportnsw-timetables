@@ -27,6 +27,7 @@ from custom_components.transportnsw_timetables import async_migrate_entry
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
+from custom_components.transportnsw_timetables.tfnsw_realtime import FeedMessage
 from custom_components.transportnsw_timetables.api import TfNSWApiError
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
@@ -77,6 +78,32 @@ def _journey_subentry(
     }
 
 
+async def _await_coordinator_tasks(coordinator: TransportNSWCoordinator) -> None:
+    """Wait for setup and optional refresh tasks in deterministic tests."""
+    if task := coordinator._initial_refresh_task:
+        await asyncio.wait_for(task, timeout=5)
+    if task := coordinator._optional_refresh_task:
+        await asyncio.wait_for(task, timeout=5)
+
+
+async def _await_entry_coordinator_tasks(entry: MockConfigEntry) -> None:
+    """Wait for every feed task without making production setup wait for it."""
+    for coordinator in entry.runtime_data.coordinators.values():
+        await _await_coordinator_tasks(coordinator)
+
+
+def _delayed_t9_update() -> bytes:
+    """Build a realtime T9 estimate used to detect stale task publication."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    update = feed.entity.add(id="t9-delay").trip_update
+    update.trip.trip_id = "TRIP_T9"
+    update.trip.start_date = "20261228"
+    stop = update.stop_time_update.add(stop_id="EPP1", stop_sequence=1)
+    stop.departure.delay = 300
+    return feed.SerializeToString()
+
+
 async def test_setup_entry_creates_direct_journey_sensor(
     hass: HomeAssistant, freezer
 ) -> None:
@@ -111,6 +138,7 @@ async def test_setup_entry_creates_direct_journey_sensor(
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
+        await _await_entry_coordinator_tasks(entry)
 
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.coordinators["sydneytrains"].update_interval == timedelta(
@@ -132,6 +160,48 @@ async def test_setup_entry_creates_direct_journey_sensor(
     assert entity.attributes["departures"][0]["origin"] == "Epping Station"
     assert entity.attributes["departures"][0]["occupancy"] == "moderate"
 
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_disabled_polling_keeps_initial_departures_without_interval(
+    hass: HomeAssistant,
+) -> None:
+    """An entry with polling disabled still publishes its first schedule."""
+    recorder = ScriptedFeedRecorder()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle()),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="disabled-polling-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        pref_disable_polling=True,
+        subentries_data=[_journey_subentry(feed_id="buses")],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await _await_entry_coordinator_tasks(entry)
+
+    coordinator = entry.runtime_data.coordinators["buses"]
+    assert coordinator.data and coordinator.data["test-journey"]
+    assert coordinator._unsub_refresh is None
+    assert recorder.count("schedule") == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -183,11 +253,354 @@ async def test_setup_entry_refreshes_feed_schedules_concurrently(
         finally:
             release_schedule.set()
             assert await asyncio.wait_for(setup_task, timeout=10)
+        await _await_entry_coordinator_tasks(entry)
         await hass.async_block_till_done()
 
     assert recorder.count("schedule", feed_id="sydneytrains") == 1
     assert recorder.count("schedule", feed_id="metro") == 1
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_slow_required_feed_does_not_block_healthy_feed_setup(
+    hass: HomeAssistant,
+) -> None:
+    """The first usable feed lets Home Assistant set up while another waits."""
+    recorder = ScriptedFeedRecorder()
+    release_train_schedule = asyncio.Event()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        gate = release_train_schedule if feed.feed_id == "sydneytrains" else None
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle(), gate),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="slow-feed-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[
+            _journey_subentry(subentry_id="train", feed_id="sydneytrains"),
+            _journey_subentry(subentry_id="metro", feed_id="metro"),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        setup_task = hass.async_create_task(
+            hass.config_entries.async_setup(entry.entry_id)
+        )
+        try:
+            await asyncio.wait_for(recorder.wait_for_count("schedule", 2), timeout=5)
+            assert await asyncio.wait_for(setup_task, timeout=5)
+            train = entry.runtime_data.coordinators["sydneytrains"]
+            metro = entry.runtime_data.coordinators["metro"]
+            await _await_coordinator_tasks(metro)
+
+            assert train.schedule is None
+            assert metro.schedule is not None
+            assert metro.data and metro.data["metro"]
+            assert train._initial_refresh_task is not None
+            assert not train._initial_refresh_task.done()
+        finally:
+            release_train_schedule.set()
+
+        await _await_entry_coordinator_tasks(entry)
+
+    assert entry.runtime_data.coordinators["sydneytrains"].schedule is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_all_cold_feed_failures_preserve_home_assistant_setup_retry(
+    hass: HomeAssistant,
+) -> None:
+    """All-offline setup uses HA retry and recovers when feeds return."""
+    recorder = ScriptedFeedRecorder()
+    online = False
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(
+                    schedule_bundle() if online else OSError("offline")
+                ),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="offline-feeds-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[
+            _journey_subentry(subentry_id="train", feed_id="sydneytrains"),
+            _journey_subentry(subentry_id="metro", feed_id="metro"),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert recorder.count("schedule") == 2
+    assert recorder.count("trip_updates") == 0
+
+    online = True
+    entry.async_cancel_retry_setup()
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        await entry.async_setup_locked(hass)
+        await _await_entry_coordinator_tasks(entry)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert recorder.count("schedule") == 4
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_cold_schedule_auth_failure_uses_home_assistant_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """A sibling outage does not hide the required schedule auth failure."""
+    recorder = ScriptedFeedRecorder()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        schedule_error = (
+            TfNSWApiError("rejected", status=401)
+            if feed.feed_id == "buses"
+            else OSError("offline")
+        )
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_error),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="auth-failure-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[
+            _journey_subentry(subentry_id="bus", feed_id="buses"),
+            _journey_subentry(subentry_id="metro", feed_id="metro"),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "rejected the credentials" in (entry.reason or "")
+    assert recorder.count("schedule") == 2
+    assert recorder.count("trip_updates") == 0
+
+
+@pytest.mark.parametrize(
+    ("held_endpoint", "feed_id"),
+    [
+        ("trip_updates", "buses"),
+        ("vehicle_positions", "buses"),
+        ("departure_board", "sydneytrains"),
+    ],
+)
+async def test_scheduled_departures_publish_while_optional_endpoint_is_held(
+    hass: HomeAssistant, freezer, held_endpoint: str, feed_id: str
+) -> None:
+    """A held optional endpoint cannot hold back a valid timetable."""
+    freezer.move_to(now_sydney())
+    recorder = ScriptedFeedRecorder()
+    release_endpoint = asyncio.Event()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle()),
+                "trip_updates": ScriptedResponse(
+                    empty_realtime_feed(),
+                    release_endpoint if held_endpoint == "trip_updates" else None,
+                ),
+                "vehicle_positions": ScriptedResponse(
+                    empty_realtime_feed(),
+                    release_endpoint if held_endpoint == "vehicle_positions" else None,
+                ),
+                "departure_board": ScriptedResponse(
+                    b'{"stopEvents": []}',
+                    release_endpoint if held_endpoint == "departure_board" else None,
+                ),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=f"held-{held_endpoint}-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[_journey_subentry(feed_id=feed_id)],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        try:
+            assert await asyncio.wait_for(
+                hass.config_entries.async_setup(entry.entry_id), timeout=5
+            )
+            await asyncio.wait_for(recorder.wait_for_count(held_endpoint, 1), timeout=5)
+            coordinator = entry.runtime_data.coordinators[feed_id]
+
+            assert coordinator.data is not None
+            assert coordinator.data["test-journey"]
+            assert coordinator.data["test-journey"][0]["realtime"] is False
+            if held_endpoint == "trip_updates":
+                assert recorder.count("vehicle_positions") == 0
+            assert coordinator._optional_refresh_task is not None
+            assert not coordinator._optional_refresh_task.done()
+        finally:
+            release_endpoint.set()
+
+        await _await_entry_coordinator_tasks(entry)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_reload_cancels_inflight_optional_refresh(
+    hass: HomeAssistant,
+) -> None:
+    """Reload awaits cancellation so a prior feed cannot publish stale data."""
+    recorder = ScriptedFeedRecorder()
+    release_old_updates = asyncio.Event()
+    clients_created = 0
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        nonlocal clients_created
+        clients_created += 1
+        updates_gate = release_old_updates if clients_created == 1 else None
+        updates_payload = (
+            _delayed_t9_update() if clients_created == 1 else empty_realtime_feed()
+        )
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle()),
+                "trip_updates": ScriptedResponse(updates_payload, updates_gate),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="reload-during-realtime-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[_journey_subentry(feed_id="buses")],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await asyncio.wait_for(recorder.wait_for_count("trip_updates", 1), timeout=5)
+        old_coordinator = entry.runtime_data.coordinators["buses"]
+        old_task = old_coordinator._optional_refresh_task
+        assert old_task is not None and not old_task.done()
+
+        try:
+            assert await asyncio.wait_for(
+                hass.config_entries.async_reload(entry.entry_id), timeout=5
+            )
+            assert old_task.cancelled()
+            new_coordinator = entry.runtime_data.coordinators["buses"]
+            await _await_coordinator_tasks(new_coordinator)
+            assert new_coordinator._realtime == {}
+        finally:
+            release_old_updates.set()
+
+    assert old_task.cancelled()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_unload_cancels_inflight_optional_refresh(hass: HomeAssistant) -> None:
+    """Unloading an entry cancels and awaits its outstanding feed task."""
+    recorder = ScriptedFeedRecorder()
+    release_updates = asyncio.Event()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle()),
+                "trip_updates": ScriptedResponse(
+                    empty_realtime_feed(), release_updates
+                ),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="unload-during-realtime-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[_journey_subentry(feed_id="buses")],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await asyncio.wait_for(recorder.wait_for_count("trip_updates", 1), timeout=5)
+        coordinator = entry.runtime_data.coordinators["buses"]
+        task = coordinator._optional_refresh_task
+        assert task is not None and not task.done()
+
+        assert await asyncio.wait_for(
+            hass.config_entries.async_unload(entry.entry_id), timeout=5
+        )
+
+    assert task.cancelled()
+    assert recorder.count("vehicle_positions") == 0
 
 
 async def test_cold_start_schedule_failure_obeys_retry_interval(
@@ -241,11 +654,84 @@ async def test_one_feed_coordinator_serves_multiple_journeys(
     )
 
     await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
 
     assert set(coordinator.data) == {"journey-one", "journey-two"}
     client.async_get_schedule.assert_awaited_once()
     client.async_get_trip_updates.assert_awaited_once()
     client.async_get_vehicle_positions.assert_awaited_once()
+
+
+async def test_stale_optional_generation_cannot_publish_old_realtime(
+    hass: HomeAssistant, freezer
+) -> None:
+    """A late response from an earlier cycle is ignored after a newer poll."""
+    freezer.move_to(now_sydney())
+    updates_started = asyncio.Event()
+    release_updates = asyncio.Event()
+
+    async def blocked_updates() -> bytes:
+        updates_started.set()
+        await release_updates.wait()
+        return _delayed_t9_update()
+
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(side_effect=blocked_updates)
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "generation-test",
+        "buses",
+    )
+
+    first = await coordinator._async_update_data()
+    old_task = coordinator._optional_refresh_task
+    assert old_task is not None
+    await asyncio.wait_for(updates_started.wait(), timeout=5)
+
+    second = await coordinator._async_update_data()
+    try:
+        release_updates.set()
+        await asyncio.wait_for(old_task, timeout=5)
+    finally:
+        await coordinator.async_shutdown()
+
+    assert first == second
+    assert coordinator._realtime == {}
+    assert all(not item["realtime"] for item in second["journey"])
+    client.async_get_vehicle_positions.assert_not_awaited()
+
+
+async def test_trip_update_access_failure_keeps_scheduled_departures(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Optional realtime permission failures leave a usable schedule online."""
+    freezer.move_to(now_sydney())
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(
+        side_effect=TfNSWApiError("rejected", status=403)
+    )
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "trip-update-permission-test",
+        "buses",
+    )
+
+    await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data is not None
+    assert coordinator.data["journey"]
+    assert all(not item["realtime"] for item in coordinator.data["journey"])
+    client.async_get_trip_updates.assert_awaited_once()
 
 
 async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cache(
@@ -284,7 +770,9 @@ async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cach
     )
 
     await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
     await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
 
     assert coordinator.data is not None
     t9 = next(item for item in coordinator.data["journey-one"] if item["line"] == "T9")
@@ -315,6 +803,7 @@ async def test_departure_board_access_failure_does_not_hide_departures(
     )
 
     await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
 
     assert coordinator.data is not None
     assert coordinator.data["journey"]
@@ -339,6 +828,7 @@ async def test_bus_feed_skips_station_board_requests(
     )
 
     await coordinator.async_refresh()
+    await _await_coordinator_tasks(coordinator)
 
     client.async_get_departure_board.assert_not_awaited()
 
@@ -363,6 +853,7 @@ async def test_vehicle_position_failure_does_not_hide_departures(
 
     with patch("homeassistant.util.dt.now", return_value=now_sydney()):
         await coordinator.async_refresh()
+        await _await_coordinator_tasks(coordinator)
 
     assert coordinator.data is not None
     assert coordinator.data["journey"]
