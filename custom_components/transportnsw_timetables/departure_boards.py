@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import json
 import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .departure import Departure
+from .platforms import normalize_platform
+
 
 _SYDNEY = ZoneInfo("Australia/Sydney")
 
 _ROUTE_CODE = re.compile(r"^\s*([A-Za-z]{1,3}\s*\d{1,4}|\d{1,4})(?:\b|$)")
 _MAX_MATCH_DIFFERENCE = timedelta(seconds=90)
-_PLATFORM_SUFFIX = re.compile(r"(?:platform|track)\s+(.+)$", re.IGNORECASE)
-_STATION_PLATFORM_CODE = re.compile(r"^[A-Z]{3,4}(\d+[A-Z]?)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -217,35 +218,28 @@ def _is_best(value: object) -> bool:
 
 
 def merge_platforms(
-    departures: list[dict[str, Any]], board: list[BoardDeparture]
-) -> list[dict[str, Any]]:
+    departures: list[Departure], board: list[BoardDeparture]
+) -> list[Departure]:
     """Attach an unambiguous live station-board platform to each scheduled trip."""
     if not board:
-        if not any(
-            item.get("mode") == "bus" and item.get("platform") for item in departures
-        ):
-            return departures
+        return departures
 
     by_line: dict[str, list[BoardDeparture]] = {}
     for event in board:
         by_line.setdefault(event.line.casefold(), []).append(event)
 
-    enriched: list[dict[str, Any]] = []
+    enriched: list[Departure] = []
     for departure in departures:
-        item = dict(departure)
-        if item.get("mode") == "bus":
-            # TfNSW reports bus stands using the API's generic platform field;
-            # the card should not present those as bus platforms.
-            item.pop("platform", None)
-            enriched.append(item)
+        if departure.mode == "bus":
+            # Bus rows can carry generic static stand codes; the v2 serializer
+            # owns suppressing them, and this endpoint is not used to enrich buses.
+            enriched.append(departure)
             continue
-        line = item.get("line")
-        scheduled = _datetime(item.get("scheduled"))
-        if isinstance(line, str) and scheduled is not None:
+        if departure.line and departure.scheduled:
             candidates = [
-                (abs(event.scheduled - scheduled), event)
-                for event in by_line.get(line.strip().casefold(), [])
-                if abs(event.scheduled - scheduled) <= _MAX_MATCH_DIFFERENCE
+                (abs(event.scheduled - departure.scheduled), event)
+                for event in by_line.get(departure.line.strip().casefold(), [])
+                if abs(event.scheduled - departure.scheduled) <= _MAX_MATCH_DIFFERENCE
             ]
             if candidates:
                 closest_difference = min(difference for difference, _ in candidates)
@@ -256,8 +250,10 @@ def merge_platforms(
                 ]
                 platforms = {event.platform for event in closest}
                 if len(platforms) == 1:
-                    item["platform"] = platforms.pop()
-        enriched.append(item)
+                    platform = platforms.pop()
+                    if platform != departure.platform:
+                        departure = replace(departure, platform=platform)
+        enriched.append(departure)
     return enriched
 
 
@@ -283,22 +279,12 @@ def _platform(location: dict[str, Any]) -> str:
     if isinstance(properties, dict):
         platform = properties.get("platform")
         if isinstance(platform, (str, int)) and str(platform).strip():
-            return _normalize_platform(str(platform))
+            return normalize_platform(str(platform))
 
     for key in ("disassembledName", "name"):
         label = location.get(key)
         if isinstance(label, str):
-            suffix = _PLATFORM_SUFFIX.search(label.strip())
-            if suffix:
-                return _normalize_platform(suffix.group(1))
+            platform = normalize_platform(label)
+            if platform != label.strip():
+                return platform
     return ""
-
-
-def _normalize_platform(value: str) -> str:
-    """Remove display labels and TfNSW's station prefix from platform codes."""
-    text = value.strip()
-    suffix = _PLATFORM_SUFFIX.search(text)
-    if suffix:
-        text = suffix.group(1).strip()
-    code = _STATION_PLATFORM_CODE.fullmatch(text)
-    return code.group(1) if code else text

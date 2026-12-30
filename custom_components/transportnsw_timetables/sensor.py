@@ -10,7 +10,6 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from . import TransportNSWData
 from .const import (
@@ -24,6 +23,7 @@ from .const import (
     SUBENTRY_TYPE_JOURNEY,
 )
 from .coordinator import TransportNSWCoordinator
+from .departure import Departure, format_departures_v2
 
 
 async def async_setup_entry(
@@ -76,27 +76,23 @@ class TransportNSWJourneySensor(
     @property
     def native_value(self) -> datetime | None:
         """Return the next non-cancelled departure estimate."""
-        departures = self._departures
-        next_departure = next(
-            (item for item in departures if not item.get("cancelled")), None
+        return next(
+            (item.estimated for item in self._departures if not item.cancelled), None
         )
-        if next_departure is None:
-            return None
-        return dt_util.parse_datetime(next_departure["estimated"])
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the direct-journey departures-card attributes."""
-        if self.coordinator.schedule is None:
+        snapshot = self.coordinator.snapshot
+        if snapshot is None:
             return {}
-        schedule = self.coordinator.schedule
-        origin_id = self._subentry.data["origin_stop_id"]
-        destination_id = self._subentry.data["destination_stop_id"]
+        schedule = snapshot.schedule
+        subentry_data = self._subentry.data
+        origin_id = subentry_data["origin_stop_id"]
+        destination_id = subentry_data["destination_stop_id"]
         origin = schedule.stops.get(origin_id)
         destination = schedule.stops.get(destination_id)
-        destination_ids = self._subentry.data.get(
-            CONF_DESTINATION_STOP_IDS, [destination_id]
-        )
+        destination_ids = subentry_data.get(CONF_DESTINATION_STOP_IDS, [destination_id])
         if not isinstance(destination_ids, (list, tuple)):
             destination_ids = [destination_id]
         destination_group_stop = destination or next(
@@ -107,7 +103,7 @@ class TransportNSWJourneySensor(
             ),
             None,
         )
-        destination_name = self._subentry.data.get(CONF_DESTINATION_NAME) or (
+        destination_name = subentry_data.get(CONF_DESTINATION_NAME) or (
             destination_group_stop.name
             if destination_group_stop is not None
             else destination_id
@@ -121,7 +117,8 @@ class TransportNSWJourneySensor(
                 sorted(set(destination_ids).intersection(schedule.missing_stop_ids))
             )
         title = self._subentry.title
-        journey_name = self._subentry.data.get(CONF_JOURNEY_NAME, "").strip()
+        journey_name = subentry_data.get(CONF_JOURNEY_NAME, "").strip()
+        departures = snapshot.departures.get(self._journey_id, [])
         attributes = {
             "departures_version": DEPARTURES_VERSION,
             "stop_name": journey_name or f"{origin_name} → {destination_name}",
@@ -133,7 +130,7 @@ class TransportNSWJourneySensor(
             "attribution": ATTRIBUTION,
             "source": FEEDS[self._feed_id].name,
             "journey_name": title,
-            "departures": self._departures,
+            "departures": format_departures_v2(departures),
         }
         if unavailable_stop_ids:
             attributes["unavailable_stop_ids"] = unavailable_stop_ids
@@ -142,11 +139,10 @@ class TransportNSWJourneySensor(
         return attributes
 
     @property
-    def _departures(self) -> list[dict[str, Any]]:
-        """Return this journey's scheduled and live trips."""
-        if self.coordinator.data is None:
-            return []
-        return self.coordinator.data.get(self._journey_id, [])
+    def _departures(self) -> list[Departure]:
+        """Return this journey's typed scheduled and live trips."""
+        snapshot = self.coordinator.snapshot
+        return snapshot.departures.get(self._journey_id, []) if snapshot else []
 
 
 def _feed_icon(feed_id: str) -> str:

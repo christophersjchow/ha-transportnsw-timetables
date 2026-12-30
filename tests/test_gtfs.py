@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from google.protobuf import descriptor_pb2
 
+from custom_components.transportnsw_timetables.departure import Departure
 from custom_components.transportnsw_timetables.gtfs import (
     DestinationStopGroup,
     GtfsArchiveError,
@@ -524,6 +525,43 @@ def test_journeys_map_modes_and_order_by_estimated_departure() -> None:
     assert actual[0]["color"] == "#F6891F"
     assert actual[0]["arrival_scheduled"] == "2026-12-28T10:00:00+11:00"
     assert actual[0]["realtime"] is False
+
+
+def test_departure_values_stay_typed_until_the_v2_facade() -> None:
+    """Dates, all route modes and bus suppression survive through serialization."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    journeys = {"commute": Journey("commute", "EPP", "PAR")}
+
+    typed = schedule.departure_values(now_sydney(), {}, journeys)["commute"]
+    rows = schedule.journeys(now_sydney(), {}, journeys)["commute"]
+
+    assert all(isinstance(item, Departure) for item in typed)
+    assert all(isinstance(item.scheduled, datetime) for item in typed)
+    assert all(isinstance(item.estimated, datetime) for item in typed)
+    assert {item["mode"] for item in rows} == {
+        "train",
+        "metro",
+        "bus",
+        "ferry",
+        "tram",
+    }
+    assert all(item["realtime"] is False for item in rows)
+    assert all("occupancy" not in item for item in rows)
+    assert all("platform" not in item for item in rows if item["mode"] == "bus")
+
+
+def test_static_station_prefixed_platform_is_normalized() -> None:
+    """Static GTFS and live board platforms use the same concise numeric value."""
+    schedule = GtfsSchedule.from_zip(
+        schedule_bundle(origin_platform_code="PTA3"), {"EPP", "PAR"}
+    )
+
+    actual = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
+
+    train = next(item for item in actual if item["line"] == "T9")
+    assert train["platform"] == "3"
 
 
 def test_journeys_include_multiple_routes_between_the_same_stops() -> None:

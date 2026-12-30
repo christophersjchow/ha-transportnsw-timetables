@@ -256,6 +256,7 @@ def schedule_bundle(
     include_route_625: bool = False,
     separate_bus_stands: bool = False,
     separate_bus_origin: bool = False,
+    origin_platform_code: str = "1",
 ) -> bytes:
     """Build a small schedule with station/platform and multiple transport modes."""
     tables = {
@@ -280,7 +281,7 @@ def schedule_bundle(
                 "stop_id": "EPP1",
                 "stop_name": "Epping Station Platform 1",
                 "stop_code": "",
-                "platform_code": "1",
+                "platform_code": origin_platform_code,
                 "parent_station": "EPP",
                 "location_type": "0",
             },

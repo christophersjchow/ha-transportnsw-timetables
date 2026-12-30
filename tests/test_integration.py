@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import zipfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -28,7 +28,10 @@ from custom_components.transportnsw_timetables import async_migrate_entry
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
-from custom_components.transportnsw_timetables.tfnsw_realtime import FeedMessage
+from custom_components.transportnsw_timetables.tfnsw_realtime import (
+    FeedMessage,
+    TRIP_CANCELED,
+)
 from custom_components.transportnsw_timetables.api import TfNSWApiError
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import _feed_icon
@@ -115,6 +118,17 @@ def _delayed_t9_update() -> bytes:
     return feed.SerializeToString()
 
 
+def _cancelled_t9_update() -> bytes:
+    """Build a cancellation for the first synthetic train departure."""
+    feed = FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    update = feed.entity.add(id="t9-cancelled").trip_update
+    update.trip.trip_id = "TRIP_T9"
+    update.trip.start_date = "20261228"
+    update.trip.schedule_relationship = TRIP_CANCELED
+    return feed.SerializeToString()
+
+
 async def test_setup_entry_creates_direct_journey_sensor(
     hass: HomeAssistant, freezer
 ) -> None:
@@ -136,7 +150,7 @@ async def test_setup_entry_creates_direct_journey_sensor(
         ),
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
-            return_value=empty_realtime_feed(),
+            return_value=_cancelled_t9_update(),
         ),
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
@@ -167,9 +181,76 @@ async def test_setup_entry_creates_direct_journey_sensor(
     assert entity.attributes["stop_name"] == "Epping Station → Parramatta Station"
     assert entity.attributes["attribution"] == "Transport for NSW"
     assert entity.attributes["departures"][0]["line"] == "T9"
+    assert entity.attributes["departures"][0]["cancelled"] is True
     assert entity.attributes["departures"][0]["headsign"] == "Parramatta Station"
     assert entity.attributes["departures"][0]["origin"] == "Epping Station"
     assert entity.attributes["departures"][0]["occupancy"] == "moderate"
+    departures = entity.attributes["departures"]
+    assert {item["mode"] for item in departures} == {
+        "train",
+        "metro",
+        "bus",
+        "ferry",
+        "tram",
+    }
+    assert departures[0]["platform"] == "1"
+    assert departures[0]["realtime"] is True
+    assert departures[1]["realtime"] is False
+    assert datetime.fromisoformat(entity.state) == datetime.fromisoformat(
+        "2026-12-28T09:20:00+11:00"
+    )
+    assert all("platform" not in item for item in departures if item["mode"] == "bus")
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_real_sensor_publishes_empty_departures_for_retired_destination(
+    hass: HomeAssistant, freezer
+) -> None:
+    """A missing stop still has a valid, empty Departures v2 sensor contract."""
+    freezer.move_to(now_sydney())
+    subentry = _journey_subentry(destination_stop_id="RETIRED", title="Renamed trip")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="retired-destination-test",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[subentry],
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_schedule",
+            return_value=schedule_bundle(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
+            return_value=empty_realtime_feed(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
+            return_value=vehicle_positions_feed(start_date=""),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_departure_board",
+            return_value=b'{"stopEvents": []}',
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _await_entry_coordinator_tasks(entry)
+
+    entity = next(
+        state
+        for state in hass.states.async_all("sensor")
+        if state.attributes.get("destination_stop_id") == "RETIRED"
+    )
+    assert entity.attributes["departures_version"] == 2
+    assert entity.attributes["journey_name"] == "Renamed trip"
+    assert entity.attributes["destination_stop_id"] == "RETIRED"
+    assert entity.attributes["unavailable_stop_ids"] == ["RETIRED"]
+    assert entity.attributes["departures"] == []
 
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -649,7 +730,7 @@ async def test_scheduled_departures_publish_while_optional_endpoint_is_held(
 
             assert coordinator.data is not None
             assert coordinator.data["test-journey"]
-            assert coordinator.data["test-journey"][0]["realtime"] is False
+            assert coordinator.data["test-journey"][0].realtime is False
             if held_endpoint == "trip_updates":
                 assert recorder.count("vehicle_positions") == 0
             assert coordinator._optional_refresh_task is not None
@@ -871,7 +952,7 @@ async def test_slow_optional_refresh_survives_a_scheduled_poll(
 
     assert coordinator._realtime
     assert coordinator.data is not None
-    assert any(item["realtime"] for item in coordinator.data["journey"])
+    assert any(item.realtime for item in coordinator.data["journey"])
     client.async_get_vehicle_positions.assert_awaited_once()
 
 
@@ -916,7 +997,7 @@ async def test_schedule_replacement_invalidates_inflight_optional_result(
 
     assert coordinator._realtime == {}
     assert coordinator.data is not None
-    assert all(not item["realtime"] for item in coordinator.data["journey"])
+    assert all(not item.realtime for item in coordinator.data["journey"])
     client.async_get_vehicle_positions.assert_not_awaited()
 
 
@@ -945,7 +1026,7 @@ async def test_trip_update_access_failure_keeps_scheduled_departures(
     assert coordinator.last_update_success is True
     assert coordinator.data is not None
     assert coordinator.data["journey"]
-    assert all(not item["realtime"] for item in coordinator.data["journey"])
+    assert all(not item.realtime for item in coordinator.data["journey"])
     client.async_get_trip_updates.assert_awaited_once()
 
 
@@ -990,8 +1071,8 @@ async def test_departure_board_platforms_enrich_trips_and_share_five_minute_cach
     await _await_coordinator_tasks(coordinator)
 
     assert coordinator.data is not None
-    t9 = next(item for item in coordinator.data["journey-one"] if item["line"] == "T9")
-    assert t9["platform"] == "2"
+    t9 = next(item for item in coordinator.data["journey-one"] if item.line == "T9")
+    assert t9.platform == "2"
     client.async_get_departure_board.assert_awaited_once_with(
         "Epping Station", now_sydney() + timedelta(minutes=10)
     )

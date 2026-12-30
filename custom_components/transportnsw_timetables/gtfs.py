@@ -9,14 +9,14 @@ import zipfile
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timezone, tzinfo
 from pathlib import PurePosixPath
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google.protobuf.message import DecodeError
 
-from .const import MAX_DEPARTURES
+from .departure import Departure, format_departures_v2
 from .matching import (
     JourneyMatch,
     JourneyMatcher,
@@ -25,9 +25,6 @@ from .matching import (
 from .realtime_matching import (
     RealtimeStopUpdate,
     RealtimeTrip,
-    RealtimeStopMatcher,
-    ScheduledOccurrence,
-    resolve_realtime_updates,
 )
 from .tfnsw_realtime import (
     CARRIAGE_PREDICTIVE_OCCUPANCY,
@@ -35,6 +32,7 @@ from .tfnsw_realtime import (
     STOP_SKIPPED,
     TRIP_CANCELED,
 )
+from .platforms import normalize_platform
 
 
 @dataclass(frozen=True)
@@ -312,7 +310,7 @@ def _stop(row: dict[str, str]) -> Stop | None:
         stop_id=stop_id,
         name=name,
         code=_cell(row, "stop_code"),
-        platform=_cell(row, "platform_code"),
+        platform=normalize_platform(_cell(row, "platform_code")),
         parent_station=_cell(row, "parent_station"),
         location_type=_cell(row, "location_type"),
     )
@@ -930,329 +928,32 @@ class GtfsSchedule:
             for match in self.match(origin_stop_id, destination_stop_ids)
         )
 
-    # TODO: Remove this baseline exception when journey projection is extracted (task K).
-    def journeys(  # noqa: C901
+    def journeys(
         self,
         now: datetime,
         realtime: dict[tuple[str, str], RealtimeTrip],
         journeys: Mapping[str, Journey],
         vehicle_occupancy: Mapping[tuple[str, str], str] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Build upcoming direct trips for every configured origin and destination."""
-        local_now = now.astimezone(self.timezone)
-        results: dict[str, list[tuple[datetime, dict[str, Any]]]] = {
-            journey_id: [] for journey_id in journeys
-        }
-        matches_by_journey: dict[str, tuple[JourneyMatch, ...]] = {}
-        destinations_by_journey: dict[str, Stop | None] = {}
-        for journey_id, journey in journeys.items():
-            destination = self.stops.get(journey.destination_stop_id)
-            if destination is None:
-                destination = next(
-                    (
-                        self.stops[stop_id]
-                        for stop_id in journey.all_destination_stop_ids
-                        if stop_id in self.stops
-                    ),
-                    None,
-                )
-            destinations_by_journey[journey_id] = destination
-            matches_by_journey[journey_id] = (
-                self.match(journey.origin_stop_id, journey.all_destination_stop_ids)
-                if journey.origin_stop_id in self.stops and destination is not None
-                else ()
-            )
-        service_days = (
-            local_now.date() - timedelta(days=1),
-            local_now.date(),
-            local_now.date() + timedelta(days=1),
-        )
-        service_dates = {
-            service_day: service_day.strftime("%Y%m%d") for service_day in service_days
-        }
-        active_services_by_day = {
-            service_day: self._active_services(service_day)
-            for service_day in service_days
-        }
-        relevant_trip_ids = {
-            trip.trip_id
-            for matches in matches_by_journey.values()
-            for match in matches
-            for trip in (match.boarding_trip, match.arrival_trip)
-        }
-        realtime_by_occurrence: dict[tuple[str, str], RealtimeTrip] = {}
-        occurrence_by_trip_stop: dict[
-            tuple[str, str, int, str], ScheduledOccurrence
-        ] = {}
-        realtime_stop_matchers: dict[tuple[str, str], RealtimeStopMatcher] = {}
-        # A shared occurrence table avoids repeating time conversion across
-        # multiple journeys. For one static journey, building every stop
-        # occurrence adds work that the selected origin/destination rows can
-        # calculate directly below.
-        if realtime or len(journeys) > 1:
-            scheduled_occurrences: list[ScheduledOccurrence] = []
-            for service_day in service_days:
-                active_services = active_services_by_day[service_day]
-                service_date = service_dates[service_day]
-                for trip_id in relevant_trip_ids:
-                    trip = self.trips.get(trip_id)
-                    if trip is None or trip.service_id not in active_services:
-                        continue
-                    for stop_time in self.trip_stop_times.get(trip_id, ()):
-                        try:
-                            arrival = (
-                                _service_time(
-                                    service_day, stop_time.arrival_time, self.timezone
-                                )
-                                if stop_time.arrival_time
-                                else None
-                            )
-                            departure = (
-                                _service_time(
-                                    service_day, stop_time.departure_time, self.timezone
-                                )
-                                if stop_time.departure_time
-                                else None
-                            )
-                        except ValueError:
-                            continue
-                        scheduled_occurrences.append(
-                            ScheduledOccurrence(
-                                trip_id=trip_id,
-                                service_date=service_date,
-                                stop_id=stop_time.stop_id,
-                                stop_sequence=stop_time.sequence,
-                                arrival=arrival,
-                                departure=departure,
-                            )
-                        )
-            realtime_by_occurrence = resolve_realtime_updates(
-                realtime, scheduled_occurrences, local_now
-            )
-            occurrence_lists: dict[tuple[str, str], list[ScheduledOccurrence]] = {}
-            for occurrence in scheduled_occurrences:
-                occurrence_lists.setdefault(
-                    (occurrence.trip_id, occurrence.service_date), []
-                ).append(occurrence)
-            occurrences_by_trip_date = {
-                key: tuple(values) for key, values in occurrence_lists.items()
-            }
-            for occurrence in scheduled_occurrences:
-                occurrence_by_trip_stop.setdefault(
-                    (
-                        occurrence.trip_id,
-                        occurrence.service_date,
-                        occurrence.stop_sequence,
-                        occurrence.stop_id,
-                    ),
-                    occurrence,
-                )
-            realtime_stop_matchers = {
-                key: RealtimeStopMatcher(status, occurrences_by_trip_date[key])
-                for key, status in realtime_by_occurrence.items()
-                if key in occurrences_by_trip_date and status.stops
-            }
-        for service_day in service_days:
-            active_services = active_services_by_day[service_day]
-            service_date = service_dates[service_day]
-            for journey_id, journey in journeys.items():
-                origin = self.stops.get(journey.origin_stop_id)
-                destination = destinations_by_journey[journey_id]
-                if origin is None or destination is None:
-                    continue
-                for match in matches_by_journey[journey_id]:
-                    stop_time = match.boarding_stop
-                    trip = match.boarding_trip
-                    if trip.service_id not in active_services:
-                        continue
-                    if not stop_time.departure_time:
-                        continue
-                    arrival_trip = match.arrival_trip
-                    next_stop = match.arrival_stop
-                    origin_occurrence = occurrence_by_trip_stop.get(
-                        (
-                            trip.trip_id,
-                            service_date,
-                            stop_time.sequence,
-                            stop_time.stop_id,
-                        )
-                    )
-                    if origin_occurrence is None or origin_occurrence.departure is None:
-                        scheduled = _service_time(
-                            service_day, stop_time.departure_time, self.timezone
-                        )
-                        origin_occurrence = ScheduledOccurrence(
-                            trip_id=trip.trip_id,
-                            service_date=service_date,
-                            stop_id=stop_time.stop_id,
-                            stop_sequence=stop_time.sequence,
-                            arrival=None,
-                            departure=scheduled,
-                        )
-                    else:
-                        scheduled = origin_occurrence.departure
-                    destination_occurrence = occurrence_by_trip_stop.get(
-                        (
-                            arrival_trip.trip_id,
-                            service_date,
-                            next_stop.sequence,
-                            next_stop.stop_id,
-                        )
-                    )
-                    if (
-                        destination_occurrence is None
-                        or destination_occurrence.arrival is None
-                    ):
-                        scheduled_arrival = (
-                            _service_time(
-                                service_day, next_stop.arrival_time, self.timezone
-                            )
-                            if next_stop.arrival_time
-                            else None
-                        )
-                        destination_occurrence = ScheduledOccurrence(
-                            trip_id=arrival_trip.trip_id,
-                            service_date=service_date,
-                            stop_id=next_stop.stop_id,
-                            stop_sequence=next_stop.sequence,
-                            arrival=scheduled_arrival,
-                            departure=None,
-                        )
-                    else:
-                        scheduled_arrival = destination_occurrence.arrival
-                    status = realtime_by_occurrence.get((trip.trip_id, service_date))
-                    arrival_status = realtime_by_occurrence.get(
-                        (arrival_trip.trip_id, service_date)
-                    )
-                    origin_matcher = realtime_stop_matchers.get(
-                        (trip.trip_id, service_date)
-                    )
-                    origin_update = (
-                        origin_matcher.match(origin_occurrence)
-                        if origin_matcher
-                        else None
-                    )
-                    destination_matcher = realtime_stop_matchers.get(
-                        (arrival_trip.trip_id, service_date)
-                    )
-                    destination_update = (
-                        destination_matcher.match(destination_occurrence)
-                        if destination_matcher
-                        else None
-                    )
-                    if (origin_update and origin_update.skipped) or (
-                        destination_update and destination_update.skipped
-                    ):
-                        continue
-
-                    estimated = _estimated_time(
-                        scheduled,
-                        origin_update,
-                        event="departure",
-                        trip_delay=status.trip_delay if status else None,
-                        timezone=self.timezone,
-                    )
-                    if estimated < local_now - timedelta(minutes=1):
-                        continue
-                    estimated_arrival = (
-                        _estimated_time(
-                            scheduled_arrival,
-                            destination_update,
-                            event="arrival",
-                            trip_delay=(
-                                arrival_status.trip_delay
-                                if arrival_status
-                                and arrival_status.trip_delay is not None
-                                else status.trip_delay
-                                if status
-                                else None
-                            ),
-                            timezone=self.timezone,
-                        )
-                        if scheduled_arrival
-                        else None
-                    )
-                    route = self.routes.get(trip.route_id)
-                    if route is None:
-                        continue
-                    item: dict[str, Any] = {
-                        "id": (
-                            f"tfnsw:{journey_id}:{trip.trip_id}:"
-                            f"{service_date}:{stop_time.sequence}"
-                        ),
-                        "line": route.short_name or route.long_name,
-                        "mode": _route_mode(route.route_type),
-                        "origin": origin.name,
-                        "headsign": journey.destination_name or destination.name,
-                        "scheduled": scheduled.isoformat(),
-                        "estimated": estimated.isoformat(),
-                        "realtime": bool(
-                            status
-                            and (
-                                (
-                                    origin_update
-                                    and (
-                                        origin_update.departure_timestamp is not None
-                                        or origin_update.arrival_timestamp is not None
-                                        or origin_update.departure_delay is not None
-                                        or origin_update.arrival_delay is not None
-                                    )
-                                )
-                                or status.trip_delay is not None
-                                or status.cancelled
-                            )
-                        ),
-                    }
-                    delay = int((estimated - scheduled).total_seconds())
-                    if delay:
-                        item["delay"] = delay
-                    if (status and status.cancelled) or (
-                        arrival_status and arrival_status.cancelled
-                    ):
-                        item["cancelled"] = True
-                    if route.color:
-                        item["color"] = route.color
-                    if stop_time.platform:
-                        item["platform"] = stop_time.platform
-                    current_vehicle_occupancy = None
-                    if vehicle_occupancy is not None:
-                        current_vehicle_occupancy = vehicle_occupancy.get(
-                            (trip.trip_id, service_date)
-                        )
-                        # A VehiclePosition's TripDescriptor may omit start_date.
-                        # Its occupancy describes a vehicle operating now. Only
-                        # use it for a departure on the current physical date;
-                        # GTFS times over 24:00 can put tomorrow's copy on a
-                        # service date that is still today.
-                        if (
-                            current_vehicle_occupancy is None
-                            and scheduled.date() <= local_now.date()
-                        ):
-                            current_vehicle_occupancy = vehicle_occupancy.get(
-                                (trip.trip_id, "")
-                            )
-                    if origin_update and origin_update.occupancy is not None:
-                        item["occupancy"] = origin_update.occupancy
-                    elif current_vehicle_occupancy is not None:
-                        item["occupancy"] = current_vehicle_occupancy
-                    if origin_update and origin_update.occupancy_breakdowns:
-                        item["occupancy_breakdowns"] = (
-                            origin_update.occupancy_breakdowns
-                        )
-                    if estimated_arrival is not None:
-                        item["arrival_scheduled"] = scheduled_arrival.isoformat()
-                        item["arrival_estimated"] = estimated_arrival.isoformat()
-                    results[journey_id].append((estimated, item))
-
+        """Build Departures v2 rows for every configured journey."""
         return {
-            journey_id: [
-                item
-                for _, item in sorted(
-                    departures, key=lambda value: (value[0], value[1]["id"])
-                )[:MAX_DEPARTURES]
-            ]
-            for journey_id, departures in results.items()
+            journey_id: format_departures_v2(departures)
+            for journey_id, departures in self.departure_values(
+                now, realtime, journeys, vehicle_occupancy
+            ).items()
         }
+
+    def departure_values(
+        self,
+        now: datetime,
+        realtime: dict[tuple[str, str], RealtimeTrip],
+        journeys: Mapping[str, Journey],
+        vehicle_occupancy: Mapping[tuple[str, str], str] | None = None,
+    ) -> dict[str, list[Departure]]:
+        """Build typed departures before the card serialization boundary."""
+        from .departure_projection import project_departures
+
+        return project_departures(self, now, realtime, journeys, vehicle_occupancy)
 
     def _active_services(self, service_day: date) -> set[str]:
         """Return services running on a day, including calendar exceptions."""

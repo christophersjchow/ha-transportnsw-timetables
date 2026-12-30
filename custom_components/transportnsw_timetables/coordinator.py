@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from time import perf_counter
 from typing import Any
@@ -39,6 +40,7 @@ from .gtfs import (
     parse_trip_updates,
     parse_vehicle_positions,
 )
+from .departure import Departure
 from .departure_boards import BoardDeparture, merge_platforms, parse_departure_board
 from .schedule_acquisition import (
     ScheduleAcquisition,
@@ -48,7 +50,15 @@ from .schedule_acquisition import (
 _LOGGER = logging.getLogger(__name__)
 
 
-class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any]]]]):
+@dataclass(frozen=True, slots=True)
+class DepartureSnapshot:
+    """Schedule metadata and typed departures from the same publication."""
+
+    schedule: GtfsSchedule
+    departures: dict[str, list[Departure]]
+
+
+class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]]):
     """Share one timetable and realtime request across journeys on a feed."""
 
     def __init__(
@@ -87,6 +97,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             )
         }
         self.schedule: GtfsSchedule | None = None
+        self.snapshot: DepartureSnapshot | None = None
         self._schedule_loaded_at: datetime | None = None
         self._cached_bundle: bytes | None = None
         self._cached_loaded_at: datetime | None = None
@@ -190,13 +201,14 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self._cached_loaded_at = None
             self._schedule_loaded_at = None
 
-    async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
+    async def _async_update_data(self) -> dict[str, list[Departure]]:
         """Publish current schedule data and start optional live enrichment."""
         await self._async_refresh_schedule_if_due()
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
         generation = self._schedule_generation
         departures = await self._async_build_departures()
+        self._publish_snapshot(departures)
         self._async_start_optional_refresh(generation)
         return departures
 
@@ -280,13 +292,13 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
 
     async def _async_build_departures(
         self, now: datetime | None = None
-    ) -> dict[str, list[dict[str, Any]]]:
+    ) -> dict[str, list[Departure]]:
         """Project the current schedule and optional state into card rows."""
         if self.schedule is None:
             return {}
         started = perf_counter()
         departures = await self.hass.async_add_executor_job(
-            self.schedule.journeys,
+            self.schedule.departure_values,
             now or dt_util.now(),
             self._realtime,
             self.journeys,
@@ -297,7 +309,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         return departures
 
     def _merge_departure_board_platforms(
-        self, departures: dict[str, list[dict[str, Any]]]
+        self, departures: dict[str, list[Departure]]
     ) -> None:
         """Apply the last valid optional station-board data to each journey."""
         for journey_id, items in departures.items():
@@ -307,8 +319,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             live_matches = sum(
                 1
                 for original, updated in zip(items, enriched, strict=True)
-                if updated.get("platform")
-                and updated.get("platform") != original.get("platform")
+                if updated.platform and updated.platform != original.platform
             )
             _LOGGER.debug(
                 "Added %d live platform(s) to %d departures on %s from origin stop %s",
@@ -323,7 +334,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self.feed_name,
                 origin_stop_id,
                 sorted({event.line for event in board}),
-                [f"{item.get('line')}@{item.get('scheduled')}" for item in items[:5]],
+                [f"{item.line}@{item.scheduled.isoformat()}" for item in items[:5]],
             )
             departures[journey_id] = enriched
 
@@ -416,7 +427,13 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             return
         departures = await self._async_build_departures()
         if self._is_generation_current(generation):
+            self._publish_snapshot(departures)
             self.async_set_updated_data(departures)
+
+    def _publish_snapshot(self, departures: dict[str, list[Departure]]) -> None:
+        """Pair the published output with its schedule metadata revision."""
+        if self.schedule is not None:
+            self.snapshot = DepartureSnapshot(self.schedule, departures)
 
     def _is_generation_current(self, generation: int) -> bool:
         """Check that a result still belongs to the active timetable revision."""
@@ -476,7 +493,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
     async def _async_refresh_departure_boards(
         self,
         generation: int,
-        departures: dict[str, list[dict[str, Any]]],
+        departures: dict[str, list[Departure]],
     ) -> None:
         """Refresh due origin boards sequentially to bound optional requests."""
         if self.feed_id == "buses":
@@ -615,7 +632,7 @@ def _departure_board_query_time(
     stop_id: str,
     now: datetime,
     journeys: dict[str, Journey],
-    departures: dict[str, list[dict[str, Any]]],
+    departures: dict[str, list[Departure]],
 ) -> datetime:
     """Choose the next scheduled time for a selected origin's station board."""
     query_times = [
@@ -623,9 +640,7 @@ def _departure_board_query_time(
         for journey_id, journey in journeys.items()
         if journey.origin_stop_id == stop_id
         for item in departures.get(journey_id, [])
-        if isinstance((value := item.get("scheduled")), str)
-        and (scheduled := dt_util.parse_datetime(value)) is not None
-        and scheduled >= now
+        if (scheduled := item.scheduled) >= now
     ]
     return min(query_times, default=now)
 
