@@ -145,6 +145,7 @@
     },
     "error": {
       "invalid_auth": "TfNSW rejected this API key.",
+      "product_access": "This API key does not have access to the selected TfNSW timetable product. Enable the product for this network in TfNSW Open Data, then try again.",
       "cannot_connect": "Could not connect to the selected TfNSW feed.",
       "invalid_feed": "The timetable feed was empty or invalid.",
       "no_stops_match": "No stops matched that search.",
