@@ -137,6 +137,85 @@ async def test_failed_validation_is_not_handed_off(hass) -> None:
     assert client.calls == 2
 
 
+async def test_cached_archive_value_error_refreshes_the_archive(hass) -> None:
+    """An expected archive validation failure drops and replaces the handoff."""
+    service = ScheduleAcquisition(hass)
+    client = _Client(("https://provider", "key-hash", "ferries"), b"old")
+    await service.async_acquire(client, _identity)
+
+    async def validate_current(bundle: bytes) -> bytes:
+        if bundle == b"old":
+            raise ValueError("selected data is invalid")
+        return bundle
+
+    client.payload = b"new"
+    result = await service.async_acquire(client, validate_current)
+
+    assert result.bundle == b"new"
+    assert client.calls == 2
+    assert len(service._expiry_callbacks) == 1
+
+
+async def test_unexpected_cached_validator_error_propagates(hass) -> None:
+    """Programming failures are not treated as provider archive corruption."""
+    service = ScheduleAcquisition(hass)
+    client = _Client(("https://provider", "key-hash", "ferries"))
+    await service.async_acquire(client, _identity)
+
+    async def fail_unexpectedly(_bundle: bytes) -> bytes:
+        raise RuntimeError("bug in validator")
+
+    with pytest.raises(RuntimeError, match="bug in validator"):
+        await service.async_acquire(client, fail_unexpectedly)
+
+    assert client.calls == 1
+    assert len(service._archives) == 1
+
+
+async def test_abandoned_handoff_expires_without_another_acquire(hass) -> None:
+    """The TTL timer releases bytes after flow abandonment on its own."""
+    service = ScheduleAcquisition(hass, handoff_ttl=timedelta(milliseconds=20))
+    client = _Client(("https://provider", "key-hash", "metro"))
+    scope = client.schedule_scope
+    await service.async_acquire(client, _identity)
+    assert scope in service._archives
+    assert len(service._expiry_callbacks) == 1
+
+    async def wait_for_expiry() -> None:
+        while scope in service._archives:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_expiry(), timeout=1)
+
+    assert scope not in service._archives
+    assert scope not in service._expiry_callbacks
+    assert client.calls == 1
+
+
+async def test_shutdown_cancels_handoff_timers_and_shared_requests(hass) -> None:
+    """Stopping HA releases archive bytes and cancels service-owned work."""
+    service = ScheduleAcquisition(hass, handoff_ttl=timedelta(minutes=1))
+    cached = _Client(("https://provider", "key-hash", "metro"))
+    await service.async_acquire(cached, _identity)
+
+    gate = asyncio.Event()
+    started = asyncio.Event()
+    pending = _Client(
+        ("https://provider", "key-hash", "buses"), gate=gate, started=started
+    )
+    waiter = asyncio.create_task(service.async_acquire(pending, _identity))
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    service._async_shutdown(None)
+
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    await asyncio.sleep(0)
+    assert service._archives == {}
+    assert service._expiry_callbacks == {}
+    assert service._inflight == {}
+
+
 async def test_handoff_ttl_expires_at_boundary(hass) -> None:
     """Expired flow archives are released and do not suppress a new fetch."""
     clock = [10.0]
