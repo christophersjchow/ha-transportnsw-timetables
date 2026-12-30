@@ -58,7 +58,7 @@ This smoke check imports the integration, executes a config flow, and sets up a 
 ## Implementation guidance
 
 - Add new transport feeds through the shared feed definitions. Include the matching official schedule and realtime paths, and endpoint tests for both.
-- Keep the feed selection and stop search in the integration. Sensors should expose the generic [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md).
+- Keep the feed selection and stop search in the integration. Sensors should expose the generic [Departures format](https://github.com/jesmak/departures-card/blob/main/docs/departures-format.md).
 - Map Transport for NSW fields to that shared format at the integration boundary; avoid adding TfNSW-specific rendering behavior to the card.
 - Keep tests offline and deterministic. Never commit API keys, credentials, personal data, or real `.env` files.
 - When changing Home Assistant setup or config flow text, keep `strings.json` and `translations/en.json` in sync.
