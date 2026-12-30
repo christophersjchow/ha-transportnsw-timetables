@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from custom_components.transportnsw_timetables.const import (
+    CONF_DESTINATION_NAME,
+    CONF_DESTINATION_STOP_IDS,
+    CONF_DESTINATION_STOP_ID,
+    CONF_FEED_ID,
+    CONF_JOURNEY_NAME,
+    CONF_ORIGIN_STOP_ID,
+)
 from custom_components.transportnsw_timetables.gtfs import (
     GtfsSchedule,
+    Journey,
     Route,
     Stop,
     StopTime,
     Trip,
 )
 from custom_components.transportnsw_timetables.matching import JourneyMatcher
-from tests.helpers import block_schedule_bundle, schedule_bundle
+from custom_components.transportnsw_timetables.sensor import TransportNSWJourneySensor
+from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
 
 
 def _schedule(trips: list[Trip], trip_rows: dict[str, list[StopTime]]) -> GtfsSchedule:
@@ -73,6 +84,64 @@ def test_grouped_destinations_match_each_bus_to_its_own_stand() -> None:
         match.boarding_trip.route_id: match.arrival_stop.stop_id for match in matches
     } == {"550": "PAR_A1", "625": "PAR_A2"}
     assert schedule.has_direct_journey("211847", ("PAR_A1", "PAR_A2"))
+
+
+def test_alternate_group_destination_survives_primary_stop_retirement() -> None:
+    """A retired representative stand does not hide an available group member."""
+    schedule = GtfsSchedule.from_zip(
+        schedule_bundle(
+            include_route_625=True,
+            separate_bus_stands=True,
+            separate_bus_origin=True,
+        ),
+        {"211847", "PAR_A1", "PAR_A2"},
+    )
+    schedule.stops.pop("PAR_A1")
+    schedule.stop_times.pop("PAR_A1")
+    schedule.trip_stop_times = {
+        trip_id: [row for row in rows if row.stop_id != "PAR_A1"]
+        for trip_id, rows in schedule.trip_stop_times.items()
+    }
+    journey = Journey(
+        "bus-to-parramatta",
+        "211847",
+        "PAR_A1",
+        ("PAR_A1", "PAR_A2"),
+        "Parramatta Station",
+    )
+
+    departures = schedule.journeys(now_sydney(), {}, {journey.journey_id: journey})[
+        journey.journey_id
+    ]
+
+    assert departures
+    assert {item["line"] for item in departures} == {"625"}
+    assert all(item["headsign"] == "Parramatta Station" for item in departures)
+
+    sensor = TransportNSWJourneySensor(
+        SimpleNamespace(
+            schedule=schedule,
+            data={journey.journey_id: departures},
+        ),
+        SimpleNamespace(
+            subentry_id=journey.journey_id,
+            title="To Parramatta Station",
+            data={
+                CONF_FEED_ID: "buses",
+                CONF_ORIGIN_STOP_ID: journey.origin_stop_id,
+                CONF_DESTINATION_STOP_ID: journey.destination_stop_id,
+                CONF_DESTINATION_STOP_IDS: list(journey.all_destination_stop_ids),
+                CONF_DESTINATION_NAME: journey.destination_name,
+                CONF_JOURNEY_NAME: "",
+            },
+        ),
+    )
+
+    attributes = sensor.extra_state_attributes
+    assert attributes["destination_stop_id"] == "PAR_A1"
+    assert attributes["destination_stop_ids"] == ["PAR_A1", "PAR_A2"]
+    assert attributes["destination_name"] == "Parramatta Station"
+    assert attributes["departures"] == departures
 
 
 def test_matches_are_cached_and_immutable_for_the_schedule_revision() -> None:

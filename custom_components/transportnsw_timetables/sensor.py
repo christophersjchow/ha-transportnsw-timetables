@@ -99,9 +99,20 @@ class TransportNSWJourneySensor(
         )
         if not isinstance(destination_ids, (list, tuple)):
             destination_ids = [destination_id]
-        destination_name = self._subentry.data.get(CONF_DESTINATION_NAME) or (
-            destination.name if destination else destination_id
+        destination_group_stop = destination or next(
+            (
+                schedule.stops[stop_id]
+                for stop_id in destination_ids
+                if stop_id in schedule.stops
+            ),
+            None,
         )
+        destination_name = self._subentry.data.get(CONF_DESTINATION_NAME) or (
+            destination_group_stop.name
+            if destination_group_stop is not None
+            else destination_id
+        )
+        origin_name = origin.name if origin is not None else origin_id
         unavailable_stop_ids = []
         if origin is None:
             unavailable_stop_ids.append(origin_id)
@@ -111,7 +122,6 @@ class TransportNSWJourneySensor(
             )
         title = self._subentry.title
         journey_name = self._subentry.data.get(CONF_JOURNEY_NAME, "").strip()
-        origin_name = origin.name if origin else origin_id
         attributes = {
             "departures_version": DEPARTURES_VERSION,
             "stop_name": journey_name or f"{origin_name} → {destination_name}",
@@ -127,7 +137,7 @@ class TransportNSWJourneySensor(
         }
         if unavailable_stop_ids:
             attributes["unavailable_stop_ids"] = unavailable_stop_ids
-        if origin and origin.code:
+        if origin is not None and origin.code:
             attributes["stop_code"] = origin.code
         return attributes
 
