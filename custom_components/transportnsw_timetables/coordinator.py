@@ -42,6 +42,7 @@ from .gtfs import (
 )
 from .departure import Departure
 from .departure_boards import BoardDeparture, merge_platforms, parse_departure_board
+from .ha_compat import start_reauth_if_available
 from .schedule_acquisition import (
     ScheduleAcquisition,
     async_get_schedule_acquisition,
@@ -442,7 +443,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[Departure]]])
     def _start_reauth(self) -> None:
         """Prompt the account flow to replace credentials rejected by TfNSW."""
         if self.config_entry is not None:
-            self.config_entry.async_start_reauth_if_available(
+            start_reauth_if_available(
+                self.config_entry,
                 self.hass,
                 data={CONF_FEED_ID: self.feed_id},
             )
