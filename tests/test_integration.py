@@ -662,10 +662,10 @@ async def test_one_feed_coordinator_serves_multiple_journeys(
     client.async_get_vehicle_positions.assert_awaited_once()
 
 
-async def test_stale_optional_generation_cannot_publish_old_realtime(
+async def test_slow_optional_refresh_survives_a_scheduled_poll(
     hass: HomeAssistant, freezer
 ) -> None:
-    """A late response from an earlier cycle is ignored after a newer poll."""
+    """A normal poll does not invalidate a still-running live-data request."""
     freezer.move_to(now_sydney())
     updates_started = asyncio.Event()
     release_updates = asyncio.Event()
@@ -683,25 +683,75 @@ async def test_stale_optional_generation_cannot_publish_old_realtime(
         hass,
         client,
         {"journey": Journey("journey", "EPP", "PAR")},
-        "generation-test",
-        "buses",
+        "slow-optional-poll-test",
+        "sydneytrains",
     )
 
-    first = await coordinator._async_update_data()
+    await coordinator.async_refresh()
+    first = coordinator.data
     old_task = coordinator._optional_refresh_task
     assert old_task is not None
     await asyncio.wait_for(updates_started.wait(), timeout=5)
 
-    second = await coordinator._async_update_data()
+    await coordinator.async_refresh()
+    second = coordinator.data
     try:
+        assert first == second
+        assert coordinator._optional_refresh_task is old_task
+        client.async_get_schedule.assert_awaited_once()
         release_updates.set()
         await asyncio.wait_for(old_task, timeout=5)
     finally:
         await coordinator.async_shutdown()
 
-    assert first == second
+    assert coordinator._realtime
+    assert coordinator.data is not None
+    assert any(item["realtime"] for item in coordinator.data["journey"])
+    client.async_get_vehicle_positions.assert_awaited_once()
+
+
+async def test_schedule_replacement_invalidates_inflight_optional_result(
+    hass: HomeAssistant, freezer
+) -> None:
+    """A newer timetable revision rejects live data from the old schedule."""
+    freezer.move_to(now_sydney())
+    updates_started = asyncio.Event()
+    release_updates = asyncio.Event()
+
+    async def blocked_updates() -> bytes:
+        updates_started.set()
+        await release_updates.wait()
+        return _delayed_t9_update()
+
+    client = type("Client", (), {})()
+    client.async_get_schedule = AsyncMock(return_value=schedule_bundle())
+    client.async_get_trip_updates = AsyncMock(side_effect=blocked_updates)
+    client.async_get_vehicle_positions = AsyncMock(return_value=empty_realtime_feed())
+    coordinator = TransportNSWCoordinator(
+        hass,
+        client,
+        {"journey": Journey("journey", "EPP", "PAR")},
+        "schedule-generation-test",
+        "sydneytrains",
+    )
+
+    await coordinator.async_refresh()
+    old_task = coordinator._optional_refresh_task
+    assert old_task is not None
+    await asyncio.wait_for(updates_started.wait(), timeout=5)
+
+    coordinator._schedule_loaded_at = now_sydney() - timedelta(days=2)
+    await coordinator.async_refresh()
+    try:
+        assert client.async_get_schedule.await_count == 2
+        release_updates.set()
+        await asyncio.wait_for(old_task, timeout=5)
+    finally:
+        await coordinator.async_shutdown()
+
     assert coordinator._realtime == {}
-    assert all(not item["realtime"] for item in second["journey"])
+    assert coordinator.data is not None
+    assert all(not item["realtime"] for item in coordinator.data["journey"])
     client.async_get_vehicle_positions.assert_not_awaited()
 
 
