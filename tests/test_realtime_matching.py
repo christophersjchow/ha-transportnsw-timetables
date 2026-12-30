@@ -551,3 +551,64 @@ def test_gtfs_service_time_uses_noon_minus_twelve_hours_across_sydney_dst() -> N
     assert fall_0130.isoformat() == "2026-04-05T02:30:00+11:00"
     assert fall_0230.isoformat() == "2026-04-05T02:30:00+10:00"
     assert (fall_0230.timestamp() - fall_0130.timestamp()) == 3600
+
+
+def test_realtime_delay_preserves_second_sydney_fall_back_occurrence() -> None:
+    """Realtime delays add elapsed time without losing the second 02:30 fold."""
+    schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    schedule.calendar["WEEK"]["start_date"] = "20260405"
+    schedule.calendar["WEEK"]["end_date"] = "20260405"
+    schedule.stop_times["EPP"] = [
+        replace(stop_time, departure_time="02:30:00", arrival_time="02:30:00")
+        if stop_time.trip_id == "TRIP_T9"
+        else stop_time
+        for stop_time in schedule.stop_times["EPP"]
+    ]
+    schedule.stop_times["PAR"] = [
+        replace(stop_time, departure_time="03:30:00", arrival_time="03:30:00")
+        if stop_time.trip_id == "TRIP_T9"
+        else stop_time
+        for stop_time in schedule.stop_times["PAR"]
+    ]
+    schedule.trip_stop_times["TRIP_T9"] = [
+        replace(
+            stop_time,
+            departure_time=("02:30:00" if stop_time.stop_id == "EPP1" else "03:30:00"),
+            arrival_time=("02:30:00" if stop_time.stop_id == "EPP1" else "03:30:00"),
+        )
+        for stop_time in schedule.trip_stop_times["TRIP_T9"]
+    ]
+    departure = next(
+        stop_time
+        for stop_time in schedule.trip_stop_times["TRIP_T9"]
+        if stop_time.stop_id == "EPP1"
+    )
+    local_now = datetime(2026, 4, 5, 2, 0, tzinfo=SYDNEY, fold=1)
+
+    for delay, expected in (
+        (0, "2026-04-05T02:30:00+10:00"),
+        (600, "2026-04-05T02:40:00+10:00"),
+    ):
+        for status in (
+            RealtimeTrip(
+                stops={
+                    (departure.sequence, "EPP1"): RealtimeStopUpdate(
+                        departure_delay=delay
+                    )
+                }
+            ),
+            RealtimeTrip(trip_delay=delay),
+        ):
+            realtime = {("TRIP_T9", "20260405"): status}
+            departures = schedule.journeys(
+                local_now,
+                realtime,
+                {"commute": Journey("commute", "EPP", "PAR")},
+            )["commute"]
+            train = next(item for item in departures if item["line"] == "T9")
+            scheduled = datetime.fromisoformat(train["scheduled"])
+            estimated = datetime.fromisoformat(train["estimated"])
+
+            assert train["scheduled"] == "2026-04-05T02:30:00+10:00"
+            assert train["estimated"] == expected
+            assert estimated.timestamp() - scheduled.timestamp() == delay
