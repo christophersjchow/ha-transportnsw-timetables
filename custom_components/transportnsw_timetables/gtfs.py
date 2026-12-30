@@ -22,6 +22,13 @@ from .matching import (
     JourneyMatcher,
     gtfs_time_seconds,
 )
+from .realtime_matching import (
+    RealtimeStopUpdate,
+    RealtimeTrip,
+    ScheduledOccurrence,
+    match_stop_update,
+    resolve_realtime_updates,
+)
 from .tfnsw_realtime import (
     CARRIAGE_PREDICTIVE_OCCUPANCY,
     FeedMessage,
@@ -100,28 +107,6 @@ class Journey:
     def all_destination_stop_ids(self) -> tuple[str, ...]:
         """Return the destination stop group, with legacy single-stop fallback."""
         return self.destination_stop_ids or (self.destination_stop_id,)
-
-
-@dataclass(frozen=True)
-class RealtimeStopUpdate:
-    """A realtime estimate and occupancy for one stop on a trip."""
-
-    arrival_timestamp: int | None = None
-    arrival_delay: int | None = None
-    departure_timestamp: int | None = None
-    departure_delay: int | None = None
-    skipped: bool = False
-    occupancy: str | None = None
-    occupancy_breakdowns: list[dict[str, Any]] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class RealtimeTrip:
-    """Realtime trip-level status and stop updates."""
-
-    cancelled: bool = False
-    trip_delay: int | None = None
-    stops: dict[str, RealtimeStopUpdate] = field(default_factory=dict)
 
 
 class GtfsArchiveError(ValueError):
@@ -897,9 +882,72 @@ class GtfsSchedule:
             local_now.date(),
             local_now.date() + timedelta(days=1),
         )
+        service_dates = {
+            service_day: service_day.strftime("%Y%m%d") for service_day in service_days
+        }
+        active_services_by_day = {
+            service_day: self._active_services(service_day)
+            for service_day in service_days
+        }
+        relevant_trip_ids = {
+            trip.trip_id
+            for matches in matches_by_journey.values()
+            for match in matches
+            for trip in (match.boarding_trip, match.arrival_trip)
+        }
+        scheduled_occurrences: list[ScheduledOccurrence] = []
         for service_day in service_days:
-            active_services = self._active_services(service_day)
-            service_date = service_day.strftime("%Y%m%d")
+            active_services = active_services_by_day[service_day]
+            service_date = service_dates[service_day]
+            for trip_id in relevant_trip_ids:
+                trip = self.trips.get(trip_id)
+                if trip is None or trip.service_id not in active_services:
+                    continue
+                for stop_time in self.trip_stop_times.get(trip_id, ()):
+                    try:
+                        arrival = (
+                            _service_time(
+                                service_day, stop_time.arrival_time, self.timezone
+                            )
+                            if stop_time.arrival_time
+                            else None
+                        )
+                        departure = (
+                            _service_time(
+                                service_day, stop_time.departure_time, self.timezone
+                            )
+                            if stop_time.departure_time
+                            else None
+                        )
+                    except ValueError:
+                        continue
+                    scheduled_occurrences.append(
+                        ScheduledOccurrence(
+                            trip_id=trip_id,
+                            service_date=service_date,
+                            stop_id=stop_time.stop_id,
+                            stop_sequence=stop_time.sequence,
+                            arrival=arrival,
+                            departure=departure,
+                        )
+                    )
+        realtime_by_occurrence = resolve_realtime_updates(
+            realtime, scheduled_occurrences, local_now
+        )
+        occurrences_by_trip_date: dict[
+            tuple[str, str], tuple[ScheduledOccurrence, ...]
+        ] = {}
+        occurrence_lists: dict[tuple[str, str], list[ScheduledOccurrence]] = {}
+        for occurrence in scheduled_occurrences:
+            occurrence_lists.setdefault(
+                (occurrence.trip_id, occurrence.service_date), []
+            ).append(occurrence)
+        occurrences_by_trip_date = {
+            key: tuple(values) for key, values in occurrence_lists.items()
+        }
+        for service_day in service_days:
+            active_services = active_services_by_day[service_day]
+            service_date = service_dates[service_day]
             for journey_id, journey in journeys.items():
                 origin = self.stops.get(journey.origin_stop_id)
                 destination = destinations_by_journey[journey_id]
@@ -924,21 +972,49 @@ class GtfsSchedule:
                         if next_stop.arrival_time
                         else None
                     )
-                    status = realtime.get((trip.trip_id, service_date))
-                    if status is None:
-                        status = realtime.get((trip.trip_id, ""))
-                    arrival_status = realtime.get((arrival_trip.trip_id, service_date))
-                    if arrival_status is None:
-                        arrival_status = realtime.get((arrival_trip.trip_id, ""))
-                    if arrival_status is None:
-                        arrival_status = status
-                    origin_update = (
-                        status.stops.get(stop_time.stop_id) if status else None
+                    status = realtime_by_occurrence.get((trip.trip_id, service_date))
+                    arrival_status = realtime_by_occurrence.get(
+                        (arrival_trip.trip_id, service_date)
                     )
-                    destination_update = (
-                        arrival_status.stops.get(next_stop.stop_id)
-                        if arrival_status
-                        else None
+                    origin_occurrence = ScheduledOccurrence(
+                        trip_id=trip.trip_id,
+                        service_date=service_date,
+                        stop_id=stop_time.stop_id,
+                        stop_sequence=stop_time.sequence,
+                        arrival=(
+                            _service_time(
+                                service_day, stop_time.arrival_time, self.timezone
+                            )
+                            if stop_time.arrival_time
+                            else None
+                        ),
+                        departure=scheduled,
+                    )
+                    destination_occurrence = ScheduledOccurrence(
+                        trip_id=arrival_trip.trip_id,
+                        service_date=service_date,
+                        stop_id=next_stop.stop_id,
+                        stop_sequence=next_stop.sequence,
+                        arrival=scheduled_arrival,
+                        departure=(
+                            _service_time(
+                                service_day, next_stop.departure_time, self.timezone
+                            )
+                            if next_stop.departure_time
+                            else None
+                        ),
+                    )
+                    origin_update = match_stop_update(
+                        status,
+                        origin_occurrence,
+                        occurrences_by_trip_date.get((trip.trip_id, service_date), ()),
+                    )
+                    destination_update = match_stop_update(
+                        arrival_status,
+                        destination_occurrence,
+                        occurrences_by_trip_date.get(
+                            (arrival_trip.trip_id, service_date), ()
+                        ),
                     )
                     if (origin_update and origin_update.skipped) or (
                         destination_update and destination_update.skipped
@@ -1081,15 +1157,17 @@ class GtfsSchedule:
 
 
 def _service_time(service_day: date, value: str, timezone: tzinfo) -> datetime:
-    """Convert GTFS time, including values beyond 24:00, to a local timestamp."""
+    """Convert GTFS time from noon-minus-12h, including times beyond 24:00."""
     try:
         hours, minutes, seconds = (int(part) for part in value.split(":"))
     except (ValueError, TypeError) as err:
         raise ValueError(f"Invalid GTFS time: {value}") from err
     if hours < 0 or minutes not in range(60) or seconds not in range(60):
         raise ValueError(f"Invalid GTFS time: {value}")
-    midnight = datetime.combine(service_day, time.min, tzinfo=timezone)
-    return midnight + timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    local_noon = datetime.combine(service_day, time(12), tzinfo=timezone)
+    seconds_from_start = hours * 3600 + minutes * 60 + seconds
+    timestamp = local_noon.timestamp() - 12 * 3600 + seconds_from_start
+    return datetime.fromtimestamp(timestamp, tz=timezone)
 
 
 def _estimated_time(
@@ -1203,9 +1281,15 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
         start_date = trip_descriptor.start_date
         cancelled = trip_descriptor.schedule_relationship == TRIP_CANCELED
         trip_delay = update.delay if update.HasField("delay") else None
-        stop_updates: dict[str, RealtimeStopUpdate] = {}
+        stop_updates: dict[tuple[int | None, str | None], RealtimeStopUpdate] = {}
         for stop_update in update.stop_time_update:
-            if not stop_update.stop_id:
+            stop_id = stop_update.stop_id or None
+            stop_sequence = (
+                stop_update.stop_sequence
+                if stop_update.HasField("stop_sequence")
+                else None
+            )
+            if stop_id is None and stop_sequence is None:
                 continue
             arrival_timestamp, arrival_delay = _event_values(
                 stop_update.arrival if stop_update.HasField("arrival") else None
@@ -1218,7 +1302,7 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
                 if stop_update.HasField("departure_occupancy_status")
                 else None
             )
-            stop_updates[stop_update.stop_id] = RealtimeStopUpdate(
+            stop_updates[(stop_sequence, stop_id)] = RealtimeStopUpdate(
                 arrival_timestamp=arrival_timestamp,
                 arrival_delay=arrival_delay,
                 departure_timestamp=departure_timestamp,
@@ -1236,11 +1320,15 @@ def parse_trip_updates(payload: bytes) -> dict[tuple[str, str], RealtimeTrip]:
                     if (carriages := _carriage_details(stop_update))
                     else []
                 ),
+                stop_sequence=stop_sequence,
+                stop_id=stop_id,
             )
         result[(trip_id, start_date)] = RealtimeTrip(
             cancelled=cancelled,
             trip_delay=trip_delay,
             stops=stop_updates,
+            trip_id=trip_id,
+            service_date=start_date,
         )
     return result
 
