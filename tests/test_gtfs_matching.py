@@ -141,6 +141,23 @@ def test_multiple_calls_at_a_looping_station_keep_each_boarding_occurrence() -> 
     ]
 
 
+def test_trip_without_selected_destination_is_not_a_direct_journey() -> None:
+    """A trip serving the origin but missing all selected destinations is rejected."""
+    trip = Trip("missed-stop", "R", "weekday", "Destination")
+    schedule = _schedule(
+        [trip],
+        {
+            "missed-stop": [
+                _stop_time("missed-stop", "A", 1, "08:00:00"),
+                _stop_time("missed-stop", "C", 2, "08:30:00"),
+            ]
+        },
+    )
+
+    assert schedule.match("A", ("D",)) == ()
+    assert schedule.has_direct_journey("A", ("D",)) is False
+
+
 def test_destination_group_order_breaks_equal_sequence_ties() -> None:
     """Equal sequence calls retain the configured destination order."""
     trip = Trip("trip", "R", "weekday", "Destination")
@@ -180,18 +197,6 @@ def test_missing_origin_trip_and_incomplete_block_rows_do_not_match() -> None:
     """Missing trip references and incomplete block members stay unavailable."""
     missing_origin = _stop_time("missing", "A", 1, "08:00:00")
     schedule = _schedule([], {"missing": [missing_origin]})
-    assert schedule.match("A", ("D",)) == ()
-
-    direct_only = Trip("direct-only", "R", "weekday", "")
-    schedule = _schedule(
-        [direct_only],
-        {
-            "direct-only": [
-                _stop_time("direct-only", "A", 1, "08:00:00"),
-                _stop_time("direct-only", "C", 2, "09:00:00"),
-            ]
-        },
-    )
     assert schedule.match("A", ("D",)) == ()
 
     origin = Trip("origin", "R", "weekday", "", "block")
