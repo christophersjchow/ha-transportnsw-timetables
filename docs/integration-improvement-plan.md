@@ -58,7 +58,8 @@ Names are illustrative. Keep pure code callable without HA. Use an injected clie
 | 1 | A test infrastructure, B safe validation, C matching index | B owns archive reading and validation in `gtfs.py`. C owns query methods and a new matching module. Use separate test files. Merge A, B, C in that order. |
 | 2 | D shared acquisition after A+B, E realtime after A+C, G wizard after A+C | D owns client creation, storage and runtime wiring. G owns wizard navigation and search. D and G agree on a feed-loading function before touching `config_flow.py`. Land D before G wires it in. |
 | 3 | F independent refresh after D, H typed output after C+E | H owns the formatter and sensor. F owns task lifetime and the coordinator. Agree on the result shape first. H wires its result into the coordinator after F lands. |
-| 4 | I targeted optimisations after F+G+H, J final checks after I | J can investigate compatibility earlier. Rebase and rerun the entire matrix on the combined changes. |
+| 4 | K split the remaining GTFS responsibilities after G+H | Keep the compatibility facade while moving archive loading, schedule time, and realtime decoding into focused pure modules. Record complexity scores before and after each extraction. |
+| 5 | I targeted optimisations after F+G+H+K, J final checks after I | J can investigate compatibility earlier. Rebase and rerun the entire matrix on the combined changes. |
 
 Work in small commits. Each owner supplies tests for their behaviour, updates affected docs, and records assumptions, before/after evidence and remaining risk. Keep the plan file under one owner's control to avoid concurrent checklist edits.
 
@@ -142,6 +143,20 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 - Keep ambiguous platform matches conservative. Compare close departures on the same line in opposite directions. The rider's destination can differ from the vehicle terminus, so require evidence before using a destination name as a tie-breaker.
 
 **Accept when** synthetic fixtures go through the real sensor and yield the documented v2 attributes, including zero departures, cancelled first trip, all modes, a numeric train platform, no bus stand, no guessed occupancy, no false live flag and stable entity IDs after rename. Compare with the pinned card format and preserve the existing dashboard contract.
+
+### [ ] K · Split GTFS parsing and schedule logic into testable modules
+
+**Own** the remaining parsing, schedule construction and realtime decoding in `gtfs.py`, after G has settled stop search/grouping and H has moved typed departure projection. Work in small stacked changes, with a focused test file for each new responsibility.
+
+- Keep `gtfs.py` as the compatibility facade while callers migrate. Preserve `GtfsSchedule.from_zip`, `.match`, `.has_direct_journey` and `.journeys`, plus existing imports from `.gtfs`, until their consumers have moved. Do not change the stored journey schema, sensor output, feed behavior or polling cadence as part of this extraction.
+- Establish a typed `ParsedGtfsSchedule` value for the validated archive result. Move the immutable GTFS row/value types into `gtfs_models.py`; keep the error type near the archive boundary. Avoid a generic repository, dependency container or builder framework.
+- Move ZIP member lookup, CSV streaming, header and row validation into `gtfs_archive.py`. Keep the ZIP lifetime inside one parser operation. Split schedule construction into named table phases in `gtfs_schedule_loader.py`: selected stops and endpoint trips, referenced/block continuation trips, stop times, routes, and service calendars. `GtfsSchedule.from_zip` should delegate to this loader and construct the schedule from its typed result.
+- Move service-day timestamp conversion and scheduled/live estimate helpers into `gtfs_time.py`. Preserve the noon-minus-12-hour rule, offsets, daylight-saving gap/fold behavior and times after 24:00. Do not duplicate `gtfs_time_seconds` from `matching.py`.
+- Move protobuf payload decoding and occupancy translation into `realtime_parser.py`, using the isolated descriptor module and the occurrence types from `realtime_matching.py`. Keep occurrence selection in `realtime_matching.py`; keep typed departure projection in the module introduced by H. If G already moved stop search/grouping, leave it there; otherwise move those pure search functions to `gtfs_search.py` as their own small step.
+- For each extraction, run the existing behavior tests and add focused tests around the new module boundary. Cover required and duplicate archive members, headers and malformed rows, selected-stop retirement, grouped stands, block continuations, service calendars, DST and over-midnight time, independent realtime wire fixtures, and the `.gtfs` compatibility facade. Keep the end-to-end synthetic HA journey test as the contract check.
+- Use the PR complexity gate introduced by the quality work to record before/after scores for each moved or changed function. Reduce complexity in the archive loader by splitting along table/validation responsibilities; keep the global threshold fixed, add no new suppressions, and remove the existing baseline suppressions as those functions are split. Do not create trivial wrappers just to lower a score.
+
+**Accept when** the facade and integration tests produce the same schedule, realtime matches and Departures v2 rows as before; new parser modules can be tested without Home Assistant; each archive table phase has a focused test; complexity reports show lower scores for the extracted hotspots without worsening the PR baseline; and full CI, coverage, harness configuration and the independent behavior/standards reviews pass.
 
 ### [ ] I · Reduce remaining work only where profiles support it
 
