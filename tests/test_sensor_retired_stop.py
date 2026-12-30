@@ -12,9 +12,9 @@ from custom_components.transportnsw_timetables.const import (
     CONF_JOURNEY_NAME,
     CONF_ORIGIN_STOP_ID,
 )
-from custom_components.transportnsw_timetables.gtfs import GtfsSchedule
+from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from custom_components.transportnsw_timetables.sensor import TransportNSWJourneySensor
-from tests.helpers import schedule_bundle
+from tests.helpers import now_sydney, schedule_bundle
 
 
 def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> None:
@@ -28,20 +28,35 @@ def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> 
         {"211847", "PAR_A1", "PAR_A2"},
     )
     schedule.stops.pop("PAR_A1")
+    schedule.stop_times.pop("PAR_A1")
+    schedule.trip_stop_times = {
+        trip_id: [row for row in rows if row.stop_id != "PAR_A1"]
+        for trip_id, rows in schedule.trip_stop_times.items()
+    }
+    journey = Journey(
+        "bus-to-parramatta",
+        "211847",
+        "PAR_A1",
+        ("PAR_A1", "PAR_A2"),
+        "Parramatta Station",
+    )
+    departures = schedule.journeys(now_sydney(), {}, {journey.journey_id: journey})[
+        journey.journey_id
+    ]
     subentry = SimpleNamespace(
-        subentry_id="bus-to-parramatta",
+        subentry_id=journey.journey_id,
         title="To Parramatta Station",
         data={
             CONF_FEED_ID: "buses",
-            CONF_ORIGIN_STOP_ID: "211847",
-            CONF_DESTINATION_STOP_ID: "PAR_A1",
-            CONF_DESTINATION_STOP_IDS: ["PAR_A1", "PAR_A2"],
-            CONF_DESTINATION_NAME: "Parramatta Station",
+            CONF_ORIGIN_STOP_ID: journey.origin_stop_id,
+            CONF_DESTINATION_STOP_ID: journey.destination_stop_id,
+            CONF_DESTINATION_STOP_IDS: list(journey.all_destination_stop_ids),
+            CONF_DESTINATION_NAME: journey.destination_name,
             CONF_JOURNEY_NAME: "",
         },
     )
     sensor = TransportNSWJourneySensor(
-        SimpleNamespace(schedule=schedule, data={subentry.subentry_id: []}),
+        SimpleNamespace(schedule=schedule, data={subentry.subentry_id: departures}),
         subentry,
     )
 
@@ -54,4 +69,8 @@ def test_sensor_attributes_keep_retired_primary_and_available_group_member() -> 
     assert attributes["destination_stop_id"] == "PAR_A1"
     assert attributes["destination_stop_ids"] == ["PAR_A1", "PAR_A2"]
     assert attributes["destination_name"] == "Parramatta Station"
-    assert attributes["departures"] == []
+    assert attributes["departures"] == departures
+    assert {item["line"] for item in attributes["departures"]} == {"625"}
+    assert all(
+        item["headsign"] == "Parramatta Station" for item in attributes["departures"]
+    )
