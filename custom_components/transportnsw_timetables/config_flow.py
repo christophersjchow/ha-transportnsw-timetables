@@ -16,7 +16,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import TfNSWApiError, TfNSWClient
+from .api import TfNSWApiError
 from .const import (
     CONF_API_KEY,
     CONF_DESTINATION_NAME,
@@ -39,6 +39,7 @@ from .gtfs import (
     group_destination_stops,
     search_stops,
 )
+from .schedule_acquisition import async_get_schedule_acquisition
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,7 +160,8 @@ class _JourneyFlowMixin:
 
         started = time.perf_counter()
         feed = FEEDS[feed_id]
-        client = TfNSWClient(
+        schedule_acquisition = async_get_schedule_acquisition(self.hass)
+        client = schedule_acquisition.create_client(
             async_get_clientsession(self.hass),
             api_key,
             feed,
@@ -168,8 +170,16 @@ class _JourneyFlowMixin:
             ),
         )
         try:
-            bundle = await client.async_get_schedule()
-            stops = await self.hass.async_add_executor_job(available_stops, bundle)
+
+            async def parse_stops(bundle: bytes) -> list[Stop]:
+                stops = await self.hass.async_add_executor_job(available_stops, bundle)
+                if not stops:
+                    raise ValueError("The timetable archive has no selectable stops")
+                return stops
+
+            acquired = await schedule_acquisition.async_acquire(client, parse_stops)
+            bundle = acquired.bundle
+            stops = acquired.value
         except TfNSWApiError as err:
             _LOGGER.debug(
                 "TfNSW feed %s connection check failed (HTTP %s)",

@@ -29,7 +29,7 @@ from custom_components.transportnsw_timetables.const import (
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
-from custom_components.transportnsw_timetables.gtfs import Journey
+from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from tests.helpers import (
     empty_realtime_feed,
     now_sydney,
@@ -216,20 +216,77 @@ async def test_future_cache_timestamp_is_treated_as_stale(
     )
 
     await coordinator._async_load_cached_schedule()
-    assert coordinator.schedule is not None
+    # Expired archives stay available for fallback but are not parsed before
+    # the replacement request succeeds.
+    assert coordinator.schedule is None
+    assert coordinator._cached_bundle is not None
     assert coordinator._schedule_loaded_at == (
         coordinator_module.dt_util.now() - coordinator_module.SCHEDULE_REFRESH_INTERVAL
     )
 
     await coordinator._async_update_data()
 
+    assert coordinator.schedule is not None
+    client.async_get_schedule.assert_awaited_once()
+
+
+async def test_expired_cache_is_not_parsed_when_refresh_succeeds(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer,
+) -> None:
+    """A successful refresh parses only the replacement archive."""
+    freezer.move_to(now_sydney())
+    stores = _patch_store(monkeypatch)
+    old_bundle = schedule_bundle()
+    client = _client()
+    coordinator = _coordinator(hass, client)
+    stores[coordinator._store.key].data = _cache(
+        old_bundle,
+        (now_sydney() - timedelta(hours=25)).isoformat(),
+    )
+
+    with patch.object(
+        GtfsSchedule, "from_zip", wraps=GtfsSchedule.from_zip
+    ) as parse_schedule:
+        await coordinator._async_update_data()
+
+    assert parse_schedule.call_count == 1
+    assert coordinator.schedule is not None
+    client.async_get_schedule.assert_awaited_once()
+
+
+async def test_expired_cache_is_parsed_once_for_failed_refresh_fallback(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer,
+) -> None:
+    """A failed replacement restores the retained valid archive on demand."""
+    freezer.move_to(now_sydney())
+    stores = _patch_store(monkeypatch)
+    old_bundle = schedule_bundle()
+    client = _client(schedule_error=OSError("provider unavailable"))
+    coordinator = _coordinator(hass, client)
+    cached = _cache(old_bundle, (now_sydney() - timedelta(hours=25)).isoformat())
+    stores[coordinator._store.key].data = cached
+
+    with patch.object(
+        GtfsSchedule, "from_zip", wraps=GtfsSchedule.from_zip
+    ) as parse_schedule:
+        result = await coordinator._async_update_data()
+
+    assert parse_schedule.call_count == 1
+    assert coordinator.schedule is not None
+    assert "journey" in result
+    assert stores[coordinator._store.key].data == cached
     client.async_get_schedule.assert_awaited_once()
 
 
 async def test_store_read_failure_is_retried_without_failing_setup(
-    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, freezer
 ) -> None:
     """Transient storage errors do not prevent a later cache read."""
+    freezer.move_to(now_sydney())
     stores = _patch_store(monkeypatch)
     coordinator = _coordinator(hass, _client())
     store = stores[coordinator._store.key]
@@ -239,7 +296,9 @@ async def test_store_read_failure_is_retried_without_failing_setup(
     assert coordinator._cache_loaded is False
 
     store.load_error = None
-    store.data = _cache(schedule_bundle(), "2026-12-28T09:00:00+11:00")
+    store.data = _cache(
+        schedule_bundle(), (now_sydney() - timedelta(hours=1)).isoformat()
+    )
     await coordinator._async_load_cached_schedule()
     assert coordinator.schedule is not None
 

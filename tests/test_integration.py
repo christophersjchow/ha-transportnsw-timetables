@@ -171,7 +171,7 @@ async def test_setup_entry_refreshes_feed_schedules_concurrently(
     with (
         patch("homeassistant.util.dt.now", return_value=now_sydney()),
         patch(
-            "custom_components.transportnsw_timetables.TfNSWClient",
+            "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
             side_effect=make_client,
         ),
     ):
@@ -405,7 +405,7 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
                 separate_bus_stands=True,
                 separate_bus_origin=True,
             ),
-        ),
+        ) as get_schedule,
         patch(
             "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
             return_value=empty_realtime_feed(),
@@ -528,6 +528,7 @@ async def test_config_flow_reuses_one_key_for_multiple_mode_journeys(
         await hass.async_block_till_done()
 
         entry = hass.config_entries.async_entries(DOMAIN)[0]
+        assert get_schedule.await_count == 1
         assert entry.data == {CONF_API_KEY: "test-key"}
         assert len(entry.subentries) == 1
         assert entry.state is ConfigEntryState.LOADED
