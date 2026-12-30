@@ -310,7 +310,7 @@ async def test_profile_cold_fresh_stale_and_reload(
         )
 
     with patch(
-        "custom_components.transportnsw_timetables.TfNSWClient",
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
         side_effect=make_client,
     ):
         before = _counts(recorder)

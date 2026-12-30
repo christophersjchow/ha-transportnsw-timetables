@@ -14,7 +14,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .api import TfNSWClient, TfNSWRateLimiter
 from .const import (
     CONF_API_KEY,
     CONF_DESTINATION_NAME,
@@ -28,6 +27,7 @@ from .const import (
 )
 from .coordinator import TransportNSWCoordinator
 from .gtfs import Journey
+from .schedule_acquisition import async_get_schedule_acquisition
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -67,17 +67,21 @@ async def async_setup_entry(
         )
 
     coordinators: dict[str, TransportNSWCoordinator] = {}
-    rate_limiter = TfNSWRateLimiter()
+    schedule_acquisition = async_get_schedule_acquisition(hass)
     for feed_id, journeys in journeys_by_feed.items():
-        client = TfNSWClient(
+        client = schedule_acquisition.create_client(
             session,
             entry.data[CONF_API_KEY],
             FEEDS[feed_id],
             base_url=base_url,
-            rate_limiter=rate_limiter,
         )
         coordinator = TransportNSWCoordinator(
-            hass, client, journeys, entry.entry_id, feed_id
+            hass,
+            client,
+            journeys,
+            entry.entry_id,
+            feed_id,
+            schedule_acquisition=schedule_acquisition,
         )
         coordinators[feed_id] = coordinator
 

@@ -36,6 +36,10 @@ from .gtfs import (
     parse_vehicle_positions,
 )
 from .departure_boards import BoardDeparture, merge_platforms, parse_departure_board
+from .schedule_acquisition import (
+    ScheduleAcquisition,
+    async_get_schedule_acquisition,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +54,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         journeys: dict[str, Journey],
         entry_id: str,
         feed_id: str,
+        *,
+        schedule_acquisition: ScheduleAcquisition | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -59,6 +65,9 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
         self.client = client
+        self.schedule_acquisition = schedule_acquisition or (
+            async_get_schedule_acquisition(hass)
+        )
         self.feed_name = FEEDS[feed_id].name
         self.feed_id = feed_id
         self.journeys = journeys
@@ -73,6 +82,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         }
         self.schedule: GtfsSchedule | None = None
         self._schedule_loaded_at: datetime | None = None
+        self._cached_bundle: bytes | None = None
+        self._cached_loaded_at: datetime | None = None
         self._schedule_retry_after: datetime | None = None
         self._vehicle_positions_retry_after: datetime | None = None
         self._departure_boards: dict[str, list[BoardDeparture]] = {}
@@ -111,7 +122,9 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         if not isinstance(encoded, str) or not isinstance(loaded_at, str):
             return
         try:
-            bundle = base64.b64decode(encoded, validate=True)
+            bundle = await self.hass.async_add_executor_job(
+                _decode_schedule_bundle, encoded
+            )
             timestamp = dt_util.parse_datetime(loaded_at)
             if (
                 timestamp is None
@@ -119,10 +132,6 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 or timestamp.utcoffset() is None
             ):
                 raise ValueError("Invalid or timezone-naive stored timetable timestamp")
-            self.schedule = await self.hass.async_add_executor_job(
-                GtfsSchedule.from_zip, bundle, self.stop_ids
-            )
-            self._log_missing_stop_ids(self.schedule)
             now = dt_util.now()
             if timestamp > now:
                 _LOGGER.warning(
@@ -131,8 +140,35 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 )
                 timestamp = now - SCHEDULE_REFRESH_INTERVAL
             self._schedule_loaded_at = timestamp
+            self._cached_loaded_at = timestamp
+            self._cached_bundle = bundle
+            if now - timestamp < SCHEDULE_REFRESH_INTERVAL:
+                self.schedule = await self.hass.async_add_executor_job(
+                    GtfsSchedule.from_zip, bundle, self.stop_ids
+                )
+                self._log_missing_stop_ids(self.schedule)
         except (ValueError, binascii.Error, OSError, EOFError, RuntimeError) as err:
             _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
+            self._cached_bundle = None
+            self._cached_loaded_at = None
+            self._schedule_loaded_at = None
+            self.schedule = None
+
+    async def _async_restore_cached_schedule(self) -> None:
+        """Parse the prior archive only when a replacement cannot be used."""
+        if self.schedule is not None or self._cached_bundle is None:
+            return
+        try:
+            self.schedule = await self.hass.async_add_executor_job(
+                GtfsSchedule.from_zip, self._cached_bundle, self.stop_ids
+            )
+            self._schedule_loaded_at = self._cached_loaded_at
+            self._log_missing_stop_ids(self.schedule)
+        except (ValueError, OSError, EOFError, RuntimeError) as err:
+            _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
+            self._cached_bundle = None
+            self._cached_loaded_at = None
+            self._schedule_loaded_at = None
 
     async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
         """Refresh realtime data and download each timetable at most daily."""
@@ -148,30 +184,36 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         )
         if refresh_due and retry_ready:
             try:
-                bundle = await self.client.async_get_schedule()
-                schedule = await self.hass.async_add_executor_job(
-                    GtfsSchedule.from_zip, bundle, self.stop_ids
+
+                async def parse_schedule(bundle: bytes) -> GtfsSchedule:
+                    return await self.hass.async_add_executor_job(
+                        GtfsSchedule.from_zip, bundle, self.stop_ids
+                    )
+
+                acquired = await self.schedule_acquisition.async_acquire(
+                    self.client, parse_schedule, consume_handoff=True
                 )
-                loaded_at = dt_util.now()
-                self.schedule = schedule
-                self._log_missing_stop_ids(schedule)
+                loaded_at = acquired.fetched_at.astimezone(dt_util.now().tzinfo)
+                self.schedule = acquired.value
+                self._log_missing_stop_ids(self.schedule)
                 self._schedule_loaded_at = loaded_at
+                self._cached_bundle = acquired.bundle
+                self._cached_loaded_at = loaded_at
                 self._schedule_retry_after = None
                 # A successful provider result supersedes any older stored
                 # cache even if a prior Store read failed and this write does too.
                 self._cache_loaded = True
                 try:
-                    await self._store.async_save(
-                        {
-                            "bundle": base64.b64encode(bundle).decode("ascii"),
-                            "loaded_at": loaded_at.isoformat(),
-                        }
+                    cache = await self.hass.async_add_executor_job(
+                        _encode_schedule_bundle, acquired.bundle, loaded_at
                     )
+                    await self._store.async_save(cache)
                 except HomeAssistantError, OSError, TypeError, ValueError:
                     # A write failure must not discard the fresh schedule.
                     _LOGGER.warning("Could not persist the TfNSW timetable cache")
             except (TfNSWApiError, ValueError, OSError) as err:
                 self._schedule_retry_after = now + SCHEDULE_RETRY_INTERVAL
+                await self._async_restore_cached_schedule()
                 if self.schedule is None:
                     raise UpdateFailed(
                         f"Could not load the TfNSW timetable: {err}"
@@ -357,3 +399,16 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self._departure_boards[stop_id] = board
         self._departure_boards_updated_at[stop_id] = now
         self._departure_boards_retry_after.pop(stop_id, None)
+
+
+def _decode_schedule_bundle(encoded: str) -> bytes:
+    """Decode a stored schedule away from Home Assistant's event loop."""
+    return base64.b64decode(encoded, validate=True)
+
+
+def _encode_schedule_bundle(bundle: bytes, loaded_at: datetime) -> dict[str, str]:
+    """Encode a schedule archive for the existing HA Store payload format."""
+    return {
+        "bundle": base64.b64encode(bundle).decode("ascii"),
+        "loaded_at": loaded_at.isoformat(),
+    }

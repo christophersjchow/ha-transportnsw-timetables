@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -59,11 +60,19 @@ class TfNSWClient:
         self._feed = feed
         self._base_url = base_url.rstrip("/")
         self._rate_limiter = rate_limiter or TfNSWRateLimiter()
+        self._credential_fingerprint = hashlib.sha256(
+            api_key.encode("utf-8")
+        ).hexdigest()
         self._departure_stop_ids: dict[str, str] = {}
         self._headers = {
             "Authorization": f"apikey {api_key}",
             "Accept": "application/octet-stream",
         }
+
+    @property
+    def schedule_scope(self) -> tuple[str, str, str]:
+        """Return a non-secret identity for shared schedule work."""
+        return self._base_url, self._credential_fingerprint, self._feed.feed_id
 
     async def _get(
         self,
