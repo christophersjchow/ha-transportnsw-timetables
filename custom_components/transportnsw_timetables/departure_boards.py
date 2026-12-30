@@ -83,7 +83,10 @@ def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
     return board
 
 
-def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
+# TODO: Remove this baseline exception when stop-finder parsing is split into helpers.
+def parse_stop_finder(  # noqa: C901
+    payload: bytes, stop_name: str
+) -> str | None:
     """Resolve a GTFS station name to the Trip Planner API's stop ID."""
     try:
         document = json.loads(payload)

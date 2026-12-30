@@ -174,7 +174,10 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self._cached_loaded_at = None
             self._schedule_loaded_at = None
 
-    async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
+    # TODO: Remove this baseline exception when refresh stages are extracted (task F).
+    async def _async_update_data(  # noqa: C901
+        self,
+    ) -> dict[str, list[dict[str, Any]]]:
         """Refresh realtime data and download each timetable at most daily."""
         await self._async_load_cached_schedule()
         now = dt_util.now()
