@@ -154,6 +154,32 @@ def _without_table(bundle: bytes, filename: str) -> bytes:
     return output.getvalue()
 
 
+def _with_duplicate_t9_sequence(bundle: bytes) -> bytes:
+    """Return a bundle with two T9 stops sharing a sequence value."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target:
+            for member in source.infolist():
+                content = source.read(member.filename)
+                if member.filename.endswith("stop_times.txt"):
+                    reader = csv.DictReader(io.StringIO(content.decode()))
+                    rows = list(reader)
+                    first = next(row for row in rows if row["trip_id"] == "TRIP_T9")
+                    origin = next(
+                        row
+                        for row in rows
+                        if row["trip_id"] == "TRIP_T9" and row["stop_id"] == "EPP1"
+                    )
+                    origin["stop_sequence"] = first["stop_sequence"]
+                    text = io.StringIO(newline="")
+                    writer = csv.DictWriter(text, fieldnames=reader.fieldnames)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    content = text.getvalue().encode()
+                target.writestr(member.filename, content)
+    return output.getvalue()
+
+
 @pytest.mark.parametrize("loaded_at", ["2026-12-28T09:00:00", "not-a-timestamp"])
 async def test_bad_cached_timestamp_is_ignored_then_schedule_downloads(
     hass: HomeAssistant,
@@ -311,6 +337,31 @@ async def test_failed_refresh_and_restart_keep_the_last_valid_timetable(
 
     assert restarted.schedule is not None
     assert stores[restarted._store.key].data == cached
+
+
+async def test_duplicate_sequence_refresh_preserves_last_good_cache(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, freezer
+) -> None:
+    """An ambiguous schedule cannot replace the last valid stored timetable."""
+    freezer.move_to(now_sydney())
+    stores = _patch_store(monkeypatch)
+    good_bundle = schedule_bundle()
+    invalid_refresh = _with_duplicate_t9_sequence(good_bundle)
+    client = _client()
+    client.async_get_schedule = AsyncMock(side_effect=[good_bundle, invalid_refresh])
+    coordinator = _coordinator(hass, client)
+
+    await coordinator._async_update_data()
+    cached = stores[coordinator._store.key].data
+    assert cached is not None
+    assert base64.b64decode(cached["bundle"]) == good_bundle
+
+    freezer.move_to(now_sydney() + timedelta(hours=25))
+    await coordinator._async_update_data()
+
+    assert coordinator.schedule is not None
+    assert stores[coordinator._store.key].data == cached
+    assert client.async_get_schedule.await_count == 2
 
 
 async def test_removed_selected_stop_only_disables_affected_journey(

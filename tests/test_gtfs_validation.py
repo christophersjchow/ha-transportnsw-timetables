@@ -269,6 +269,40 @@ def test_from_zip_rejects_invalid_selected_stop_sequence() -> None:
         GtfsSchedule.from_zip(bundle, {"EPP"})
 
 
+def test_from_zip_rejects_duplicate_stop_sequences_for_a_trip() -> None:
+    """Stop sequences must uniquely order every referenced trip's stops."""
+
+    def duplicate_sequence(rows: list[dict[str, str]]) -> None:
+        first = next(row for row in rows if row["trip_id"] == "TRIP_T9")
+        origin = next(
+            row
+            for row in rows
+            if row["trip_id"] == "TRIP_T9" and row["stop_id"] == "EPP1"
+        )
+        origin["stop_sequence"] = first["stop_sequence"]
+
+    bundle = _replace_rows(schedule_bundle(), "stop_times.txt", duplicate_sequence)
+    with pytest.raises(GtfsArchiveError, match="duplicate stop sequences"):
+        GtfsSchedule.from_zip(bundle, {"EPP", "PAR"})
+
+
+@pytest.mark.parametrize("invalid_timepoint", ["2", "bogus"])
+def test_from_zip_rejects_invalid_timepoint_values(invalid_timepoint: str) -> None:
+    """The optional timepoint flag accepts only blank, zero or one."""
+    headers, rows = _read_csv(schedule_bundle(), "stop_times.txt")
+    headers.append("timepoint")
+    for row in rows:
+        row["timepoint"] = ""
+    origin = next(
+        row for row in rows if row["trip_id"] == "TRIP_T9" and row["stop_id"] == "EPP1"
+    )
+    origin["timepoint"] = invalid_timepoint
+    bundle = _rewrite(schedule_bundle(), {"stop_times.txt": _csv_bytes(headers, rows)})
+
+    with pytest.raises(GtfsArchiveError, match="invalid timepoint"):
+        GtfsSchedule.from_zip(bundle, {"EPP", "PAR"})
+
+
 def test_from_zip_rejects_incomplete_selected_stop_time() -> None:
     """A selected stop-time row cannot omit its trip ID."""
 
