@@ -1230,9 +1230,9 @@ def _estimated_time(
         if (
             delay := next((value for value in delays if value is not None), None)
         ) is not None:
-            return scheduled + timedelta(seconds=delay)
+            return datetime.fromtimestamp(scheduled.timestamp() + delay, tz=timezone)
     if trip_delay is not None:
-        return scheduled + timedelta(seconds=trip_delay)
+        return datetime.fromtimestamp(scheduled.timestamp() + trip_delay, tz=timezone)
     return scheduled
 
 
