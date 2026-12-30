@@ -60,68 +60,86 @@ def _bundle_with_untimed_t9_intermediate(
             for member in source.infolist():
                 content = source.read(member.filename)
                 if member.filename.endswith("stops.txt"):
-                    text = io.StringIO(content.decode("utf-8-sig"), newline="")
-                    reader = csv.DictReader(text)
-                    rows = list(reader)
-                    rows.append(
-                        {
-                            "stop_id": "MID",
-                            "stop_name": "Untimed intermediate stop",
-                            "stop_code": "",
-                            "platform_code": "",
-                            "parent_station": "",
-                            "location_type": "0",
-                        }
-                    )
-                    rewritten = io.StringIO(newline="")
-                    writer = csv.DictWriter(rewritten, fieldnames=reader.fieldnames)
-                    writer.writeheader()
-                    writer.writerows(rows)
-                    content = rewritten.getvalue().encode()
+                    content = _append_untimed_intermediate_stop(content)
                 elif member.filename.endswith("stop_times.txt"):
-                    text = io.StringIO(content.decode("utf-8-sig"), newline="")
-                    reader = csv.DictReader(text)
-                    fieldnames = list(reader.fieldnames or [])
-                    if timepoint is not None and "timepoint" not in fieldnames:
-                        fieldnames.append("timepoint")
-                    rows: list[dict[str, str]] = []
-                    for row in reader:
-                        if timepoint is not None:
-                            row["timepoint"] = "1"
-                        if row["trip_id"] == "TRIP_T9":
-                            if row["stop_id"] == "EPP1":
-                                row["stop_sequence"] = "1"
-                                if untimed_origin:
-                                    row["arrival_time"] = ""
-                                    row["departure_time"] = ""
-                                    if timepoint is not None:
-                                        row["timepoint"] = timepoint
-                                rows.append(row)
-                                rows.append(
-                                    {
-                                        "trip_id": "TRIP_T9",
-                                        "stop_id": "MID",
-                                        "arrival_time": "",
-                                        "departure_time": "",
-                                        "stop_sequence": "2",
-                                        **(
-                                            {"timepoint": timepoint}
-                                            if timepoint is not None
-                                            else {}
-                                        ),
-                                    }
-                                )
-                                continue
-                            if row["stop_id"] == "PAR":
-                                row["stop_sequence"] = "3"
-                        rows.append(row)
-                    rewritten = io.StringIO(newline="")
-                    writer = csv.DictWriter(rewritten, fieldnames=fieldnames)
-                    writer.writeheader()
-                    writer.writerows(rows)
-                    content = rewritten.getvalue().encode()
+                    content = _insert_untimed_t9_stop_time(
+                        content, untimed_origin=untimed_origin, timepoint=timepoint
+                    )
                 target.writestr(member.filename, content)
     return output.getvalue()
+
+
+def _append_untimed_intermediate_stop(content: bytes) -> bytes:
+    """Add the synthetic intermediate stop to stops.txt."""
+    text = io.StringIO(content.decode("utf-8-sig"), newline="")
+    reader = csv.DictReader(text)
+    rows = list(reader)
+    rows.append(
+        {
+            "stop_id": "MID",
+            "stop_name": "Untimed intermediate stop",
+            "stop_code": "",
+            "platform_code": "",
+            "parent_station": "",
+            "location_type": "0",
+        }
+    )
+    rewritten = io.StringIO(newline="")
+    writer = csv.DictWriter(rewritten, fieldnames=reader.fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return rewritten.getvalue().encode()
+
+
+def _insert_untimed_t9_stop_time(
+    content: bytes, *, untimed_origin: bool, timepoint: str | None
+) -> bytes:
+    """Add the blank-time intermediate row and adjust T9 sequence numbers."""
+    text = io.StringIO(content.decode("utf-8-sig"), newline="")
+    reader = csv.DictReader(text)
+    fieldnames = list(reader.fieldnames or [])
+    if timepoint is not None and "timepoint" not in fieldnames:
+        fieldnames.append("timepoint")
+
+    rows = []
+    for row in reader:
+        if timepoint is not None:
+            row["timepoint"] = "1"
+        if row["trip_id"] != "TRIP_T9":
+            rows.append(row)
+            continue
+        if row["stop_id"] == "EPP1":
+            row["stop_sequence"] = "1"
+            if untimed_origin:
+                row["arrival_time"] = ""
+                row["departure_time"] = ""
+                if timepoint is not None:
+                    row["timepoint"] = timepoint
+            rows.extend((row, _untimed_t9_intermediate_row(timepoint)))
+            continue
+        if row["stop_id"] == "PAR":
+            row["stop_sequence"] = "3"
+        rows.append(row)
+
+    rewritten = io.StringIO(newline="")
+    writer = csv.DictWriter(rewritten, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(rows)
+    return rewritten.getvalue().encode()
+
+
+def _untimed_t9_intermediate_row(timepoint: str | None) -> dict[str, str]:
+    """Build a T9 intermediate stop row with optional timepoint metadata."""
+    row = {
+        "trip_id": "TRIP_T9",
+        "stop_id": "MID",
+        "arrival_time": "",
+        "departure_time": "",
+        "stop_sequence": "2",
+    }
+    if timepoint is not None:
+        row["timepoint"] = timepoint
+    return row
 
 
 def test_realtime_schema_isolated_from_other_integration_modules() -> None:
