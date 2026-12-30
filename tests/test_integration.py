@@ -9,7 +9,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -423,6 +423,160 @@ async def test_cold_schedule_auth_failure_uses_home_assistant_reauth(
     assert "rejected the credentials" in (entry.reason or "")
     assert recorder.count("schedule") == 2
     assert recorder.count("trip_updates") == 0
+    reauth_flows = hass.config_entries.flow.async_progress_by_handler(
+        DOMAIN, match_context={"source": SOURCE_REAUTH}
+    )
+    assert len(reauth_flows) == 1
+    hass.config_entries.flow.async_abort(reauth_flows[0]["flow_id"])
+
+
+async def test_auth_failed_feed_starts_reauth_while_healthy_feed_loads(
+    hass: HomeAssistant, caplog
+) -> None:
+    """One rejected feed triggers reauth without blocking its healthy sibling."""
+    recorder = ScriptedFeedRecorder()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        if feed.feed_id == "buses" and api_key == "product-key":
+            schedule_response: bytes | Exception = TfNSWApiError(
+                "product access denied", status=403
+            )
+        elif feed.feed_id == "buses" and api_key != "new-key":
+            schedule_response: bytes | Exception = TfNSWApiError("rejected", status=401)
+        else:
+            schedule_response = schedule_bundle()
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_response),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="reauth-sibling-test",
+        version=2,
+        data={CONF_API_KEY: "old-key"},
+        subentries_data=[
+            _journey_subentry(subentry_id="bus", feed_id="buses"),
+            _journey_subentry(subentry_id="metro", feed_id="metro"),
+        ],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await _await_entry_coordinator_tasks(entry)
+        await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.LOADED
+        assert entry.runtime_data.coordinators["buses"].schedule is None
+        metro = entry.runtime_data.coordinators["metro"]
+        assert metro.data and metro.data["metro"]
+
+        reauth_flows = hass.config_entries.flow.async_progress_by_handler(
+            DOMAIN, match_context={"source": SOURCE_REAUTH}
+        )
+        assert len(reauth_flows) == 1
+        reauth = reauth_flows[0]
+        assert reauth["step_id"] == "reauth_confirm"
+        assert reauth["context"]["source"] == SOURCE_REAUTH
+
+        invalid_result = await hass.config_entries.flow.async_configure(
+            reauth["flow_id"], user_input={CONF_API_KEY: "bad-key"}
+        )
+        assert invalid_result["type"] == "form"
+        assert invalid_result["errors"]["base"] == "invalid_auth"
+        assert entry.data[CONF_API_KEY] == "old-key"
+
+        product_result = await hass.config_entries.flow.async_configure(
+            reauth["flow_id"], user_input={CONF_API_KEY: "product-key"}
+        )
+        assert product_result["type"] == "form"
+        assert product_result["errors"]["base"] == "product_access"
+        assert entry.data[CONF_API_KEY] == "old-key"
+
+        valid_result = await hass.config_entries.flow.async_configure(
+            reauth["flow_id"], user_input={CONF_API_KEY: "new-key"}
+        )
+        assert valid_result["type"] == "abort"
+        assert valid_result["reason"] == "reauth_successful"
+        await hass.async_block_till_done()
+        await _await_entry_coordinator_tasks(entry)
+
+    assert entry.data[CONF_API_KEY] == "new-key"
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.coordinators["buses"].schedule is not None
+    assert recorder.count("schedule", feed_id="buses") >= 2
+    assert all(
+        key not in caplog.text
+        for key in ("old-key", "bad-key", "product-key", "new-key")
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_cached_schedule_auth_failure_starts_reauth_and_keeps_departures(
+    hass: HomeAssistant, freezer
+) -> None:
+    """A schedule 403 keeps cached departures and opens the account reauth flow."""
+    freezer.move_to(now_sydney())
+    recorder = ScriptedFeedRecorder()
+
+    def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
+        return ScriptedFeedClient(
+            feed.feed_id,
+            {
+                "schedule": ScriptedResponse(schedule_bundle()),
+                "trip_updates": ScriptedResponse(empty_realtime_feed()),
+                "vehicle_positions": ScriptedResponse(empty_realtime_feed()),
+                "departure_board": ScriptedResponse(b'{"stopEvents": []}'),
+            },
+            recorder,
+        )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="cached-reauth-test",
+        version=2,
+        data={CONF_API_KEY: "existing-key"},
+        subentries_data=[_journey_subentry(feed_id="buses")],
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.transportnsw_timetables.schedule_acquisition.TfNSWClient",
+        side_effect=make_client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await _await_entry_coordinator_tasks(entry)
+        coordinator = entry.runtime_data.coordinators["buses"]
+        assert coordinator.data and coordinator.data["test-journey"]
+
+        coordinator.client.responses["schedule"] = ScriptedResponse(
+            TfNSWApiError("denied", status=403)
+        )
+        coordinator._schedule_loaded_at = now_sydney() - timedelta(days=2)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is True
+        assert coordinator.data and coordinator.data["test-journey"]
+        assert recorder.count("schedule", feed_id="buses") == 2
+        reauth_flows = hass.config_entries.flow.async_progress_by_handler(
+            DOMAIN, match_context={"source": SOURCE_REAUTH}
+        )
+        assert len(reauth_flows) == 1
+        assert reauth_flows[0]["step_id"] == "reauth_confirm"
+        hass.config_entries.flow.async_abort(reauth_flows[0]["flow_id"])
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.parametrize(

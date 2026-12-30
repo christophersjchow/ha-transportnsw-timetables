@@ -146,6 +146,11 @@ async def _async_first_refresh(
         await coordinator.async_config_entry_first_refresh()
     except Exception as err:
         if isinstance(err, ConfigEntryAuthFailed):
+            if coordinator.config_entry is not None:
+                coordinator.config_entry.async_start_reauth_if_available(
+                    coordinator.hass,
+                    data={CONF_FEED_ID: feed_id},
+                )
             _LOGGER.error(
                 "TfNSW schedule authentication failed for feed %s; other feeds "
                 "will continue independently",
