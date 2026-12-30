@@ -20,6 +20,7 @@ from .const import MAX_DEPARTURES
 from .matching import (
     JourneyMatch,
     JourneyMatcher,
+    gtfs_time_seconds,
 )
 from .tfnsw_realtime import (
     CARRIAGE_PREDICTIVE_OCCUPANCY,
@@ -254,7 +255,7 @@ def _validated_stop_time_values(row: Mapping[str, str | None]) -> tuple[int, str
     for value in (arrival_time, departure_time):
         if value and (
             not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", value)
-            or _gtfs_time_seconds(value) is None
+            or gtfs_time_seconds(value) is None
         ):
             raise GtfsArchiveError("The timetable archive has an invalid GTFS time")
     return sequence, arrival_time, departure_time
