@@ -32,12 +32,13 @@ time to the first sensor with departures, time to platform enrichment, and
 maximum event-loop delay during startup. Request counts and published
 attributes are deterministic assertions. Wall-clock measurements are
 diagnostic and should only be compared on the same machine.
-Currently, Home Assistant does not expose the sensors until the initial
-coordinator refresh has completed, including optional enrichment. The first
-usable and enriched timings can therefore both equal total setup time. They are
-upper-bound observations of the current startup path, not separate readiness
-milestones; publishing scheduled departures before optional data lands is a
-later coordinator change.
+The initial coordinator refresh publishes scheduled departures and starts
+optional enrichment in the background. Setup proceeds to sensor forwarding
+once at least one feed has a usable schedule; it does not wait for realtime,
+occupancy or station-board enrichment. The profile waits for its scripted
+background tasks before reporting total scenario duration, while separately
+observing when scheduled departures and platform data first appear. Those two
+observations can be close together in a fast synthetic run.
 
 ## Targeted loader results
 
@@ -225,25 +226,6 @@ worktrees. Traced memory excludes interpreter and native allocator overhead.
 The same-archive index work was not cached because the measured cost is local
 CPU work and no credential-safe eviction design is justified by this profile.
 
-The scripted Home Assistant profile measures cold setup, fresh-cache restart,
-steady-state refresh, adding one journey, stale-cache restart, the 24-hour
-refresh path, and config-entry reload. One run measured about 28.7 ms for cold
-setup (11 requests: 3 schedule, 3 trip-update, 3 vehicle-position, 2
-departure-board), 15.8 ms for fresh-cache restart (8 live-only requests), 9.8
-ms for steady state (6 live-only requests), 17.7 ms for adding one journey (8
-live-only requests), 17.4 ms for stale-cache restart (11 requests), 12.6 ms for
-daily refresh (9 requests: 3 each schedule, trip-update and vehicle-position),
-and 17.3 ms for reload (8 live-only requests). The steady-state and daily
-refresh cases make no board request because board data is still fresh; adding a
-journey, stale-cache restart, and entry reload refresh the two train/metro
-boards. Fresh restart, steady state, journey add, and reload make no schedule
-requests. The daily case ages the loaded timestamp by one day plus one second,
-then calls the coordinators' regular refresh method. The journey-add case uses
-Home Assistant's subentry API and triggers the normal config-entry reload. The
-profile uses a scripted client and makes no live provider calls; each scenario
-asserts its request counts. Wall-clock values are diagnostic and should only be
-compared on the same machine.
-
 The departure-board debug summary builds before its debug log call, but an
 isolated synthetic timing was 0.023 ms for 30 events and 0.068 ms for 1,000
 events. That cost did not justify adding a guard in this change. A bounded
@@ -264,21 +246,33 @@ thresholds.
 | 1,000 | 14.549 ms | 15.558 ms | 1,842,900 bytes | 8.782 ms |
 
 The four-journey fixture returned 120 departures in 21.953 ms across three
-synthetic route types; the block-continuation query took 0.354 ms. The lifecycle
-fixture's cold setup took about 27 ms and made three schedule, three trip-update,
-three vehicle-position and two board requests. A fresh-cache restart made no
-schedule requests and kept the same optional request counts. Stale-cache setup
-requested three schedules again. Reload made no schedule requests. These counts
-came from the scripted client; no provider traffic occurred.
+synthetic route types; the block-continuation query took 0.354 ms.
 
-The same run measured about 16.2 ms for a fresh-cache restart (eight live-only
-requests), 9.8 ms for steady state (six live-only requests), 17.4 ms for adding
-a journey (eight live-only requests), 17.2 ms for stale-cache restart (11
-requests), 12.8 ms for the 24-hour refresh (nine requests: three each for
-schedule, trip updates and vehicle positions), and 17.7 ms for reload (eight
-live-only requests). Steady state and daily refresh skipped board requests
-because the board cache was fresh; adding a journey, stale-cache restart and
-reload refreshed the two train/metro boards.
+### Scripted Home Assistant lifecycle snapshot
+
+This is one diagnostic run on the same Python 3.14.10 arm64 macOS host. The
+profile uses synthetic provider responses through a scripted client, asserts
+each request count, and makes no live provider calls. Total scenario duration
+includes completion of that scenario's background enrichment tasks; HA can
+publish the schedule-backed sensor before those tasks finish.
+
+| Scenario | Duration | Schedule | Trip updates | Vehicle positions | Departure boards | Total requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold setup | 27.0 ms | 3 | 3 | 3 | 2 | 11 |
+| Fresh-cache restart | 16.2 ms | 0 | 3 | 3 | 2 | 8 |
+| Steady-state refresh | 9.8 ms | 0 | 3 | 3 | 0 | 6 |
+| Add one journey | 17.4 ms | 0 | 3 | 3 | 2 | 8 |
+| Stale-cache restart | 17.2 ms | 3 | 3 | 3 | 2 | 11 |
+| 24-hour schedule refresh | 12.8 ms | 3 | 3 | 3 | 0 | 9 |
+| Config-entry reload | 17.7 ms | 0 | 3 | 3 | 2 | 8 |
+
+The steady-state and 24-hour refresh cases skipped board requests because the
+board cache was fresh. Adding a journey, stale-cache restart and reload refreshed
+the two train/metro boards. The daily case advanced the loaded timestamp by one
+day plus one second, then called the regular coordinator refresh. Adding a
+journey used Home Assistant's subentry API and triggered the normal config-entry
+reload. Wall-clock values are diagnostic and should only be compared on the
+same machine.
 
 Failure handling preserves scheduled service: a valid saved timetable survives
 a failed refresh and restart, while realtime, vehicle-position and board
