@@ -99,6 +99,11 @@ def _check_direct_service(bundle: bytes, key: _RouteCheckKey) -> _RouteCheckResu
     )
 
 
+def _is_definitive_route_check(result: _RouteCheckResult) -> bool:
+    """Whether a route result can safely be reused for this archive revision."""
+    return result.error is None and result.has_direct_service is not None
+
+
 def _feed_selector() -> selector.SelectSelector:
     """Build a selector for available Transport NSW mode feeds."""
     return selector.SelectSelector(
@@ -528,28 +533,9 @@ class _JourneyFlowMixin:
         """Show a useful result after the background route check completes."""
         task = self._route_check_task
         if task is not None:
-            task_key = self._route_check_task_key
-            try:
-                result = task.result()
-            except asyncio.CancelledError:
-                result = None
-            except Exception:  # noqa: BLE001 - keep errors inside the flow
-                _LOGGER.exception(
-                    "Unexpected error checking TfNSW route for feed %s",
-                    self._draft.feed_id,
-                )
-                result = (
-                    _RouteCheckResult(task_key, error="invalid_feed")
-                    if task_key is not None
-                    else None
-                )
-            self._route_check_task = None
-            self._route_check_task_key = None
-            current_key = self._route_check_key()
-            if result is not None and result.key == current_key:
-                self._draft.route_checks[result.key] = result
-            elif current_key is not None:
-                return await self.async_step_check_direct_services()
+            result = await self._async_finish_route_check_task(task)
+            if result is not None:
+                return result
         if self._draft.destination_group is None:
             return self._show_destination_menu("destination_search_empty")
         result = self._route_check_result()
@@ -562,6 +548,36 @@ class _JourneyFlowMixin:
                 "destination_search_empty", include_destination_select=True
             )
         return await self.async_step_journey_review()
+
+    async def _async_finish_route_check_task(
+        self, task: asyncio.Task[_RouteCheckResult]
+    ) -> Any | None:
+        """Store a completed route check or handle a stale or failed result."""
+        task_key = self._route_check_task_key
+        try:
+            result = task.result()
+        except asyncio.CancelledError:
+            result = None
+        except Exception:  # noqa: BLE001 - keep errors inside the flow
+            _LOGGER.exception(
+                "Unexpected error checking TfNSW route for feed %s",
+                self._draft.feed_id,
+            )
+            result = (
+                _RouteCheckResult(task_key, error="invalid_feed")
+                if task_key is not None
+                else None
+            )
+        self._route_check_task = None
+        self._route_check_task_key = None
+        current_key = self._route_check_key()
+        if result is not None and result.key == current_key:
+            if not _is_definitive_route_check(result):
+                return self._show_destination_menu("destination_search_failed")
+            self._draft.route_checks[result.key] = result
+        elif current_key is not None:
+            return await self.async_step_check_direct_services()
+        return None
 
     async def _async_check_direct_service(
         self,

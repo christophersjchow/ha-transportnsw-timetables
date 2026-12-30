@@ -155,6 +155,81 @@ async def test_failed_feed_change_does_not_replace_journey_draft(
     assert get_schedule.await_count == 2
 
 
+async def test_route_check_retries_after_transient_failure(
+    hass: HomeAssistant,
+) -> None:
+    """A temporary validation error does not poison the route cache."""
+    checked_keys = []
+
+    def fail_once(bundle: bytes, key) -> _RouteCheckResult:
+        checked_keys.append(key)
+        if len(checked_keys) == 1:
+            return _RouteCheckResult(key, error="invalid_feed")
+        return _RouteCheckResult(key, has_direct_service=True)
+
+    with (
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_schedule",
+            return_value=schedule_bundle(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.config_flow._check_direct_service",
+            side_effect=fail_once,
+        ) as check_route,
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        flow_id = result["flow_id"]
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_API_KEY: "test-key", CONF_FEED_ID: "sydneytrains"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"stop_query": "Epping"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_ORIGIN_STOP_ID: "EPP"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"stop_query": "Parramatta"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"next_step_id": "destination_select"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(flow_id)
+
+        assert result["step_id"] == "destination_search_failed"
+        assert check_route.call_count == 1
+
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"next_step_id": "destination_search"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"stop_query": "Parramatta"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"next_step_id": "destination_select"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_DESTINATION_STOP_ID: "PAR"}
+        )
+        if result["type"] == "progress":
+            await hass.async_block_till_done()
+            result = await hass.config_entries.flow.async_configure(flow_id)
+
+    assert result["step_id"] == "journey_review"
+    assert check_route.call_count == 2
+    assert checked_keys[0] == checked_keys[1]
+
+
 def test_route_validation_is_scoped_to_archive_revision() -> None:
     """A cached match cannot survive a new timetable archive revision."""
     flow = TransportNSWConfigFlow()
