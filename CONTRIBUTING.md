@@ -21,6 +21,7 @@ python -m pip install -r requirements_test.txt
 Run the checks before opening a pull request:
 
 ```sh
+ruff check --select C901 .
 ruff check .
 ruff format --check .
 coverage run -m pytest
@@ -33,6 +34,11 @@ The first coverage report keeps the parser and client group at 95% or higher.
 The second report covers every integration runtime module and enforces the
 current 89% full-package baseline. The profiling guide includes a separate
 offline command for performance measurements.
+
+Ruff's C901 rule keeps function cyclomatic complexity at 10 or below. A few
+existing functions have narrow, documented `# noqa: C901` baseline exceptions;
+remove each exception when its function is refactored. Do not add module-wide
+complexity ignores or use an exception for new code.
 
 The tests use synthetic GTFS archives and protobuf messages. They do not need a TfNSW API key or network access. The test harness has its own [setup guide](test-harness/README.md).
 

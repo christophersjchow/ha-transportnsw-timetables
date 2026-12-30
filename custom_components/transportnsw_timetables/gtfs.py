@@ -448,7 +448,10 @@ class GtfsSchedule:
     )
 
     @classmethod
-    def from_zip(cls, bundle: bytes, selected_stop_ids: set[str]) -> GtfsSchedule:
+    # TODO: Remove this baseline exception when the archive parser is decomposed (task K).
+    def from_zip(  # noqa: C901
+        cls, bundle: bytes, selected_stop_ids: set[str]
+    ) -> GtfsSchedule:
         """Parse selected stations' stop times and their referenced GTFS rows."""
         if not selected_stop_ids:
             raise ValueError("At least one station must be selected")
@@ -846,7 +849,8 @@ class GtfsSchedule:
             for match in self.match(origin_stop_id, destination_stop_ids)
         )
 
-    def journeys(
+    # TODO: Remove this baseline exception when journey projection is extracted (task K).
+    def journeys(  # noqa: C901
         self,
         now: datetime,
         realtime: dict[tuple[str, str], RealtimeTrip],
