@@ -128,7 +128,7 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 
 **Own** the flow state, forms and menus in `config_flow.py`, search/grouping in `gtfs.py:205–310`, `parse_stop_finder` in `departure_boards.py`, translations and wizard tests.
 
-- Build searchable stops and destination groups once per archive in a worker. Index labels by ID, stop after the configured result limit, and preserve all members of matched groups. Move parsing and direct-service validation into the same executor operation. Use C for matching and D for archive acquisition.
+- Build searchable stops and destination groups once per acquired archive revision within a flow. Index labels by ID, stop after the configured result limit, and preserve all members of matched groups. Move parsing and direct-service validation into executor work. Use C for matching and D for archive acquisition. Leave reuse across separate add/reconfigure flows to I, where the cost and retained-memory tradeoff will be measured first.
 - Replace repeated route-check keys and scattered mutable fields with a journey draft and one validation result keyed by archive revision, feed, origin and canonical destination IDs. Let HA own form and progress rendering. Invalidate results on relevant edits, ignore superseded completions, and reuse validation on name-only changes. Do not commit a failed feed selection into the draft.
 - Test transitions independently of form rendering. Keep end-to-end HA checks for onboarding, add, back, change network, abort, reconfigure, duplicate journeys, key changes and preserving sensor identity. Keep `strings.json` and `translations/en.json` synchronized.
 
@@ -165,6 +165,7 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 **Own** focused follow-ups in the measured hot modules after their owners finish.
 
 - Compare cold start, fresh restart, daily refresh, steady state and adding one journey. Measure peak memory across concurrent feed parses, and determine whether a bounded executor queue would help. Profile the two archive passes, retained `stop_options`, and creation of every row before truncating to 30.
+- Measure repeated stop-index parsing/grouping across independent add/reconfigure flows when D reuses the same cached archive revision. Add a bounded parsed-index cache only if the repeated work is material; key it by acquisition scope, archive revision and selected-stop coverage, and include its memory/eviction behavior and credential isolation in tests.
 - If justified, try filtering decoded realtime objects to relevant trip IDs including continuations, bounded top-k selection before serialization, or per-origin board lookup indexes. Measure each separately. Avoid computing full board summaries or sorted debug lists when debug logging is off (`coordinator.py:205–225,283–303`).
 - Check whether an unchanged journey update reloads all feeds through `__init__.py:96–112`. If costly, reuse unchanged schedule indexes through D before considering a custom reload lifecycle.
 
