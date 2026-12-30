@@ -1035,7 +1035,7 @@ def test_parse_trip_updates_uses_stop_delay_and_normalized_carriages() -> None:
     actual = parse_trip_updates(feed.SerializeToString())
 
     assert actual[("TRIP_T9", "20261228")].trip_delay == 42
-    update_at_stop = actual[("TRIP_T9", "20261228")].stops["EPP1"]
+    update_at_stop = actual[("TRIP_T9", "20261228")].stops[(None, "EPP1")]
     assert update_at_stop.departure_timestamp == 1_798_450_000
     assert update_at_stop.occupancy == "high"
     assert update_at_stop.occupancy_breakdowns == [
@@ -1058,7 +1058,7 @@ def test_parse_trip_updates_ignores_unrepresentable_timestamp() -> None:
 
     parsed = parse_trip_updates(feed.SerializeToString())
 
-    assert parsed[("TRIP", "")].stops["EPP1"].departure_timestamp is None
+    assert parsed[("TRIP", "")].stops[(None, "EPP1")].departure_timestamp is None
 
 
 def test_parse_trip_updates_ignores_irrelevant_entities() -> None:
@@ -1091,8 +1091,8 @@ def test_parse_trip_updates_keeps_stop_without_arrival_or_departure_estimate() -
 
     parsed = parse_trip_updates(feed.SerializeToString())
 
-    assert parsed[("TRIP", "")].stops["EPP1"].departure_timestamp is None
-    assert parsed[("TRIP", "")].stops["EPP1"].occupancy == "low"
+    assert parsed[("TRIP", "")].stops[(None, "EPP1")].departure_timestamp is None
+    assert parsed[("TRIP", "")].stops[(None, "EPP1")].occupancy == "low"
 
 
 def test_parse_trip_updates_ignores_negative_timestamps_and_uses_carriage_fallback() -> (
@@ -1111,7 +1111,7 @@ def test_parse_trip_updates_ignores_negative_timestamps_and_uses_carriage_fallba
     no_status.name = "unknown"
 
     parsed = parse_trip_updates(feed.SerializeToString())
-    result = parsed[("TRIP", "")].stops["EPP1"]
+    result = parsed[("TRIP", "")].stops[(None, "EPP1")]
 
     assert result.departure_timestamp is None
     assert result.occupancy_breakdowns[0]["items"] == [
@@ -1139,7 +1139,7 @@ def test_parse_trip_updates_supports_arrival_delay_and_skipped_stop() -> None:
     stop.schedule_relationship = STOP_SKIPPED
 
     parsed = parse_trip_updates(feed.SerializeToString())
-    stop_update = parsed[("TRIP", "")].stops["EPP1"]
+    stop_update = parsed[("TRIP", "")].stops[(None, "EPP1")]
 
     assert stop_update.arrival_delay == 180
     assert stop_update.skipped is True
