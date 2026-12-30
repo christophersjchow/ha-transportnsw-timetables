@@ -872,15 +872,25 @@ class GtfsSchedule:
         results: dict[str, list[tuple[datetime, dict[str, Any]]]] = {
             journey_id: [] for journey_id in journeys
         }
-        matches_by_journey = {
-            journey_id: (
+        matches_by_journey: dict[str, tuple[JourneyMatch, ...]] = {}
+        destinations_by_journey: dict[str, Stop | None] = {}
+        for journey_id, journey in journeys.items():
+            destination = self.stops.get(journey.destination_stop_id)
+            if destination is None:
+                destination = next(
+                    (
+                        self.stops[stop_id]
+                        for stop_id in journey.all_destination_stop_ids
+                        if stop_id in self.stops
+                    ),
+                    None,
+                )
+            destinations_by_journey[journey_id] = destination
+            matches_by_journey[journey_id] = (
                 self.match(journey.origin_stop_id, journey.all_destination_stop_ids)
-                if journey.origin_stop_id in self.stops
-                and journey.destination_stop_id in self.stops
+                if journey.origin_stop_id in self.stops and destination is not None
                 else ()
             )
-            for journey_id, journey in journeys.items()
-        }
         service_days = (
             local_now.date() - timedelta(days=1),
             local_now.date(),
@@ -891,7 +901,7 @@ class GtfsSchedule:
             service_date = service_day.strftime("%Y%m%d")
             for journey_id, journey in journeys.items():
                 origin = self.stops.get(journey.origin_stop_id)
-                destination = self.stops.get(journey.destination_stop_id)
+                destination = destinations_by_journey[journey_id]
                 if origin is None or destination is None:
                     continue
                 for match in matches_by_journey[journey_id]:
