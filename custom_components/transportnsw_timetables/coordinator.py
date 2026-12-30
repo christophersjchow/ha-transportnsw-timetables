@@ -146,6 +146,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self.schedule = await self.hass.async_add_executor_job(
                     GtfsSchedule.from_zip, bundle, self.stop_ids
                 )
+                self._cached_bundle = None
+                self._cached_loaded_at = None
                 self._log_missing_stop_ids(self.schedule)
         except (ValueError, binascii.Error, OSError, EOFError, RuntimeError) as err:
             _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
@@ -163,6 +165,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 GtfsSchedule.from_zip, self._cached_bundle, self.stop_ids
             )
             self._schedule_loaded_at = self._cached_loaded_at
+            self._cached_bundle = None
+            self._cached_loaded_at = None
             self._log_missing_stop_ids(self.schedule)
         except (ValueError, OSError, EOFError, RuntimeError) as err:
             _LOGGER.warning("Ignoring an invalid cached TfNSW timetable: %s", err)
@@ -197,8 +201,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self.schedule = acquired.value
                 self._log_missing_stop_ids(self.schedule)
                 self._schedule_loaded_at = loaded_at
-                self._cached_bundle = acquired.bundle
-                self._cached_loaded_at = loaded_at
+                self._cached_bundle = None
+                self._cached_loaded_at = None
                 self._schedule_retry_after = None
                 # A successful provider result supersedes any older stored
                 # cache even if a prior Store read failed and this write does too.
