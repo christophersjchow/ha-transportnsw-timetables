@@ -83,7 +83,6 @@ class ParsedGtfsSchedule:
     """Validated schedule rows ready to build the runtime timetable facade."""
 
     stops: dict[str, Stop]
-    stop_options: list[Stop]
     routes: dict[str, Route]
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]

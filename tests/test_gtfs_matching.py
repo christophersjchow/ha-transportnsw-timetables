@@ -33,7 +33,6 @@ def _schedule(trips: list[Trip], trip_rows: dict[str, list[StopTime]]) -> GtfsSc
         stops={
             stop_id: Stop(stop_id, stop_id, "", "", "", "1") for stop_id in stop_times
         },
-        stop_options=[],
         routes={"R": Route("R", "R", "Route", 3, "")},
         trips={trip.trip_id: trip for trip in trips},
         stop_times=stop_times,

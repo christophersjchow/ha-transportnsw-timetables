@@ -9,6 +9,7 @@ import io
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 import tracemalloc
@@ -129,7 +130,7 @@ def _profile_static() -> None:
     _profile_loader_comparison()
     _profile_concurrent_parse_memory()
     _profile_repeated_stop_index_builds()
-    _profile_retained_stop_options()
+    _profile_schedule_retention()
 
     feature_bundle = scaling_schedule_bundle(100)
     feature_schedule = GtfsSchedule.from_zip(feature_bundle, SELECTED_STOPS)
@@ -211,9 +212,7 @@ def _profile_selected_stop_time_validation() -> None:
                     "returned_departures": sum(map(len, departures.values())),
                     "retained_tracemalloc_bytes": retained_bytes,
                     "peak_tracemalloc_bytes": peak_bytes,
-                    "schedule_sha256": hashlib.sha256(
-                        repr(measured_schedule).encode()
-                    ).hexdigest(),
+                    "schedule_sha256": _schedule_rows_signature(measured_schedule),
                     "matches_warm_schedule": measured_schedule == schedule,
                     "http_requests": 0,
                 },
@@ -254,9 +253,7 @@ def _profile_representative_stop_time_validation() -> None:
                     "returned_departures": sum(map(len, departures.values())),
                     "retained_tracemalloc_bytes": retained_bytes,
                     "peak_tracemalloc_bytes": peak_bytes,
-                    "schedule_sha256": hashlib.sha256(
-                        repr(measured_schedule).encode()
-                    ).hexdigest(),
+                    "schedule_sha256": _schedule_rows_signature(measured_schedule),
                     "matches_warm_schedule": measured_schedule == schedule,
                     "http_requests": 0,
                 },
@@ -439,8 +436,18 @@ def _profile_repeated_stop_index_builds() -> None:
         )
 
 
-def _profile_retained_stop_options() -> None:
-    """Measure schedule memory when a feed has 10,000 extra selectable stops."""
+def _profile_schedule_retention() -> None:
+    """Measure the schedule and config-search results on 10,003 stop rows."""
+    if os.getenv("HA_TIMETABLE_RETENTION_PROFILE_CHILD") != "1":
+        child_env = os.environ.copy()
+        child_env["HA_TIMETABLE_RETENTION_PROFILE_CHILD"] = "1"
+        subprocess.run(
+            [sys.executable, "-m", "tests.profile_offline", "--schedule-retention"],
+            check=True,
+            env=child_env,
+        )
+        return
+
     base_bundle = scaling_schedule_bundle(
         100, route_ids=("550",), repeated_origin=False
     )
@@ -449,19 +456,77 @@ def _profile_retained_stop_options() -> None:
     schedule = GtfsSchedule.from_zip(bundle, SELECTED_STOPS)
     retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
     tracemalloc.stop()
+    schedule_signature = _schedule_rows_signature(schedule)
+    departures = schedule.journeys(SERVICE_NOW, {}, SCALE_JOURNEY)
+    departure_signature = hashlib.sha256(repr(departures).encode()).hexdigest()
+    index = build_stop_search_index(bundle)
+    matches, groups = index.search_destinations("example 4999, stand 0", 10)
+    config_signature = hashlib.sha256(
+        repr(
+            (
+                tuple((stop.stop_id, stop.name) for stop in matches),
+                tuple((group.stop_id, group.name, group.stop_ids) for group in groups),
+            )
+        ).encode()
+    ).hexdigest()
+    stop_options = getattr(schedule, "stop_options", None)
+    if len(index.stops) != 10_003 or (
+        stop_options is not None and len(stop_options) != 10_003
+    ):
+        raise AssertionError("The stop-retention profile must contain 10,003 stops")
     print(
         json.dumps(
             {
-                "scenario": "retained-stop-options",
+                "scenario": "schedule-retention-10k",
                 "added_selectable_stops": 10_000,
-                "retained_stop_options": len(schedule.stop_options),
+                "config_searchable_stops": len(index.stops),
+                "retained_stop_options": (
+                    len(stop_options) if stop_options is not None else None
+                ),
                 "retained_tracemalloc_bytes": retained_bytes,
                 "peak_tracemalloc_bytes": peak_bytes,
+                "schedule_rows_sha256": schedule_signature,
+                "departure_rows": sum(map(len, departures.values())),
+                "departures_sha256": departure_signature,
+                "config_search_matches": len(matches),
+                "config_search_groups": len(groups),
+                "config_search_sha256": config_signature,
                 "http_requests": 0,
             },
             sort_keys=True,
         )
     )
+
+
+def _schedule_rows_signature(schedule: GtfsSchedule) -> str:
+    """Hash every retained schedule field except the removed UI-only options."""
+    rows = (
+        tuple(sorted(schedule.stops.items())),
+        tuple(sorted(schedule.routes.items())),
+        tuple(sorted(schedule.trips.items())),
+        tuple(
+            (key, tuple(values)) for key, values in sorted(schedule.stop_times.items())
+        ),
+        tuple(
+            (key, tuple(values))
+            for key, values in sorted(schedule.trip_stop_times.items())
+        ),
+        tuple(
+            (key, tuple(values))
+            for key, values in sorted(schedule.trips_by_block.items())
+        ),
+        tuple(
+            (key, tuple(sorted(values.items())))
+            for key, values in sorted(schedule.calendar.items())
+        ),
+        tuple(
+            (key.isoformat(), tuple(sorted(values.items())))
+            for key, values in sorted(schedule.calendar_dates.items())
+        ),
+        str(schedule.timezone),
+        tuple(sorted(schedule.missing_stop_ids)),
+    )
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
 def _add_selectable_stops(bundle: bytes, stop_count: int) -> bytes:
@@ -531,6 +596,9 @@ def main() -> int:
     """Run synthetic static profiles and the isolated HA lifecycle profile."""
     if sys.argv[1:] == ["--loader-comparison"]:
         _profile_loader_comparison()
+        return 0
+    if sys.argv[1:] == ["--schedule-retention"]:
+        _profile_schedule_retention()
         return 0
     _profile_static()
     os.environ["HA_TIMETABLE_PROFILE"] = "1"

@@ -337,10 +337,13 @@ def test_stop_search_index_preserves_bounded_matches_and_complete_groups() -> No
 def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
     """The schedule aggregates platform departures into a station board."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
+    search_index = build_stop_search_index(schedule_bundle())
 
     assert schedule.stops["EPP"].name == "Epping Station"
     assert len(schedule.stop_times["EPP"]) == 5
-    assert [stop.stop_id for stop in schedule.stop_options] == ["EPP", "HBR", "PAR"]
+    assert set(schedule.stops) == {"EPP", "PAR"}
+    assert not hasattr(schedule, "stop_options")
+    assert [stop.stop_id for stop in search_index.stops] == ["EPP", "HBR", "PAR"]
 
 
 @pytest.mark.parametrize("timepoint", [None, "0"])

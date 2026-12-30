@@ -223,7 +223,6 @@ class GtfsSchedule:
     """The timetable rows needed to build journeys for selected stations."""
 
     stops: dict[str, Stop]
-    stop_options: list[Stop]
     routes: dict[str, Route]
     trips: dict[str, Trip]
     stop_times: dict[str, list[StopTime]]
@@ -243,7 +242,6 @@ class GtfsSchedule:
         parsed = load_schedule(bundle, selected_stop_ids)
         return cls(
             stops=parsed.stops,
-            stop_options=parsed.stop_options,
             routes=parsed.routes,
             trips=parsed.trips,
             stop_times=parsed.stop_times,

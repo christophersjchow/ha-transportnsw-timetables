@@ -340,7 +340,7 @@ def test_from_zip_reports_retired_selected_stop_ids_without_rejecting_feed() -> 
 
 
 def test_child_platform_ids_are_not_reported_as_retired_stops() -> None:
-    """Grouped journey IDs can include valid child platforms outside stop_options."""
+    """Grouped journey IDs can include child platforms beyond selected stations."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "EPP1"})
 
     assert schedule.missing_stop_ids == frozenset()

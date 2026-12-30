@@ -20,10 +20,9 @@ stop rows per trip and a representative route with two selected endpoint
 stations and four unselected intermediate stops per trip. It parses 1,000,
 5,000 and 10,000 trips, queries schedules down to the 30-row sensor limit,
 measures three concurrent 10,000-trip feed parses, rebuilds a stop search index
-from the same synthetic archive seven times, and measures a retained
-`GtfsSchedule.stop_options` list with 10,000 additional stops. These synthetic
-paths make zero HTTP requests. `PYTHONHASHSEED=0` keeps schedule signatures
-comparable across runs.
+from the same synthetic archive seven times, and profiles schedule retention
+with 10,000 additional stops. These synthetic paths make zero HTTP requests.
+`PYTHONHASHSEED=0` keeps schedule signatures comparable across runs.
 
 The Home Assistant profile uses a scripted client with synthetic GTFS ZIP,
 protobuf and departure-board bytes. It reports request counts and elapsed time
@@ -128,13 +127,103 @@ deferred until a separate profile can demonstrate a semantics-preserving gain.
 Repeated stop-index builds from identical bytes took about 4.4 ms with 1,000
 stops and 46.1 ms with 10,000 stops; these measurements include seven
 independent builds for the median and made no provider calls. The 10,000-stop
-stress case retained about 5.6 MB in the resulting search index. The reproducible
-`retained-stop-options` profile adds 10,000 selectable stops to a valid
-100-trip schedule; it retained 10,003 `stop_options` and about 2.7 MB of traced
-memory. That field has no production consumer in the current tree and is a
-candidate for a separate review; it is outside the loader change here. The
-same-archive index work was not cached because the measured cost is local CPU
-work and no credential-safe eviction design is justified by this profile.
+stress case retained about 5.6 MB in the resulting search index. A fresh
+production-reference audit found no reader for the schedule's `stop_options`
+list. I2 removes that retained list from `ParsedGtfsSchedule` and
+`GtfsSchedule`; config flow still builds its independent `StopSearchIndex` from
+`available_stops` and retains all 10,003 searchable stops.
+
+Reproduce the before/after memory and output comparison from the I2 worktree
+with the pinned Python 3.14 environment:
+
+```bash
+set -euo pipefail
+
+profile_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ha-timetables-i2-profile.XXXXXX")"
+baseline_worktree="${profile_tmp}/baseline"
+cleanup() {
+  if [[ -e "${baseline_worktree}/.git" ]]; then
+    git worktree remove --force "${baseline_worktree}"
+  fi
+  rm -rf "${profile_tmp}"
+}
+trap cleanup EXIT
+
+git worktree add --detach "${baseline_worktree}" aeddb00
+cp tests/profile_offline.py "${baseline_worktree}/tests/profile_offline.py"
+baseline_results="${profile_tmp}/baseline.jsonl"
+updated_results="${profile_tmp}/updated.jsonl"
+run_baseline() {
+  (
+    cd "${baseline_worktree}"
+    PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --schedule-retention
+  ) >> "${baseline_results}"
+}
+run_updated() {
+  PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --schedule-retention \
+    >> "${updated_results}"
+}
+for pair in 1 2 3; do
+  if (( pair % 2 )); then
+    run_baseline
+    run_updated
+  else
+    run_updated
+    run_baseline
+  fi
+done
+python - "${baseline_results}" "${updated_results}" <<'PY'
+import json
+import sys
+from statistics import median
+from pathlib import Path
+
+baseline_runs, updated_runs = [
+    [json.loads(line) for line in Path(path).read_text().splitlines()]
+    for path in sys.argv[1:]
+]
+signatures = ("schedule_rows_sha256", "departures_sha256", "config_search_sha256")
+if any(
+    baseline[key] != updated[key]
+    for baseline, updated in zip(baseline_runs, updated_runs, strict=True)
+    for key in signatures
+):
+    raise SystemExit("Schedule, departure, or config-search results changed")
+baseline_retained = median(run["retained_tracemalloc_bytes"] for run in baseline_runs)
+updated_retained = median(run["retained_tracemalloc_bytes"] for run in updated_runs)
+saved = baseline_retained - updated_retained
+baseline_peak = median(run["peak_tracemalloc_bytes"] for run in baseline_runs)
+updated_peak = median(run["peak_tracemalloc_bytes"] for run in updated_runs)
+peak_saved = baseline_peak - updated_peak
+print(json.dumps({
+    "baseline_retained_bytes_median": baseline_retained,
+    "updated_retained_bytes_median": updated_retained,
+    "retained_bytes_saved": saved,
+    "retained_percent_saved": round(saved * 100 / baseline_retained, 1),
+    "baseline_peak_bytes_median": baseline_peak,
+    "updated_peak_bytes_median": updated_peak,
+    "peak_bytes_saved": peak_saved,
+    "peak_percent_saved": round(peak_saved * 100 / baseline_peak, 1),
+    "signatures_match_in_all_pairs": True,
+    "departures": updated_runs[-1]["departure_rows"],
+    "config_searchable_stops": updated_runs[-1]["config_searchable_stops"],
+}, sort_keys=True))
+PY
+```
+
+Three alternating baseline/current runs on Python 3.14.10, arm64 macOS, gave
+median retained allocations of 2,781,152 bytes at `aeddb00` and 253,822 bytes
+after I2, a saving of 2,527,330 bytes (90.9%). Peak traced allocations fell
+from 4,542,715 to 3,135,818 bytes (31.0%). The 10,003-stop fixture returned the
+same 30 departures and one matching config-search result in one destination
+group. Schedule-row SHA-256 was
+`11d30030fd94df6cb3ab96a1d330544bcd3dfd39d10c94ca5edf06428b6075b8`, departure
+SHA-256 was `23f2a667c20f067a084ef1107ba1aac32ddb77e332eb7bab3a3ec128de705d8f`,
+and config-search SHA-256 was
+`e732aacb621f5df50fc5ae237b31bfaa2649ed5b18d1ca7328736f6f346014d9` in both
+worktrees. Traced memory excludes interpreter and native allocator overhead.
+The same-archive index work was not cached because the measured cost is local
+CPU work and no credential-safe eviction design is justified by this profile.
 
 The scripted Home Assistant profile measures cold setup, fresh-cache restart,
 steady-state refresh, adding one journey, stale-cache restart, the 24-hour
