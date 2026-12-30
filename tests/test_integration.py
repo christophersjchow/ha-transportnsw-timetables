@@ -6,6 +6,7 @@ import asyncio
 import json
 import zipfile
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -53,6 +54,16 @@ from tests.helpers import (
 def test_light_rail_feeds_use_tram_icon(feed_id: str) -> None:
     """All light rail feeds use the same Home Assistant tram icon."""
     assert _feed_icon(feed_id) == "mdi:tram"
+
+
+def test_main_config_flow_translates_product_access_error() -> None:
+    """The account setup and reauth flows explain TfNSW product access errors."""
+    integration = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    for filename in ("strings.json", "translations/en.json"):
+        translations = json.loads((integration / filename).read_text())
+        message = translations["config"]["error"]["product_access"]
+        assert "TfNSW timetable product" in message
+        assert "Enable the product" in message
 
 
 def _journey_subentry(
