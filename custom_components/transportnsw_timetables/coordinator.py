@@ -96,7 +96,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self._departure_boards_retry_after: dict[str, datetime] = {}
         self._realtime: dict[tuple[str, str], RealtimeTrip] = {}
         self._vehicle_occupancy: dict[tuple[str, str], str] = {}
-        self._refresh_generation = 0
+        self._schedule_generation = 0
         self._stopped = False
         self._initial_refresh_task: asyncio.Task[Exception | None] | None = None
         self._optional_refresh_task: asyncio.Task[None] | None = None
@@ -178,6 +178,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self.schedule = await self.hass.async_add_executor_job(
                 GtfsSchedule.from_zip, self._cached_bundle, self.stop_ids
             )
+            self._schedule_generation += 1
             self._schedule_loaded_at = self._cached_loaded_at
             self._cached_bundle = None
             self._cached_loaded_at = None
@@ -190,11 +191,10 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
 
     async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
         """Publish current schedule data and start optional live enrichment."""
-        self._refresh_generation += 1
-        generation = self._refresh_generation
         await self._async_refresh_schedule_if_due()
         if self.schedule is None:
             raise UpdateFailed("The TfNSW timetable is not available")
+        generation = self._schedule_generation
         departures = await self._async_build_departures()
         self._async_start_optional_refresh(generation)
         return departures
@@ -221,6 +221,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             )
             loaded_at = acquired.fetched_at.astimezone(dt_util.now().tzinfo)
             self.schedule = acquired.value
+            self._schedule_generation += 1
             self._log_missing_stop_ids(self.schedule)
             self._schedule_loaded_at = loaded_at
             self._cached_bundle = None
@@ -416,8 +417,8 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self.async_set_updated_data(departures)
 
     def _is_generation_current(self, generation: int) -> bool:
-        """Check that a refresh result still belongs to the active feed cycle."""
-        return generation == self._refresh_generation and not self._stopped
+        """Check that a result still belongs to the active timetable revision."""
+        return generation == self._schedule_generation and not self._stopped
 
     def _log_optional_failure(self, endpoint: str, err: Exception) -> None:
         """Log an optional endpoint failure without hiding scheduled departures."""
@@ -538,7 +539,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
     async def async_shutdown(self) -> None:
         """Cancel the optional sequence before the config entry unloads."""
         self._stopped = True
-        self._refresh_generation += 1
+        self._schedule_generation += 1
         await self._async_cancel_task(self._optional_refresh_task)
         await self._async_cancel_task(self._initial_refresh_task)
         await super().async_shutdown()
