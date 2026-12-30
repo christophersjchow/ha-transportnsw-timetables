@@ -142,6 +142,35 @@ def _without_stop(bundle: bytes, stop_id: str) -> bytes:
     return output.getvalue()
 
 
+def _duplicate_stop_sequence(bundle: bytes) -> bytes:
+    """Return a feed where one trip reuses a sequence for a different stop."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target:
+            for member in source.infolist():
+                content = source.read(member.filename)
+                if member.filename.endswith("stop_times.txt"):
+                    reader = csv.DictReader(io.StringIO(content.decode()))
+                    rows = list(reader)
+                    original = next(
+                        row
+                        for row in rows
+                        if row["trip_id"] == "TRIP_T9" and row["stop_id"] == "EPP1"
+                    )
+                    duplicate = original.copy()
+                    duplicate["stop_id"] = "PAR"
+                    duplicate["arrival_time"] = "09:15:00"
+                    duplicate["departure_time"] = "09:15:00"
+                    rows.append(duplicate)
+                    text = io.StringIO(newline="")
+                    writer = csv.DictWriter(text, fieldnames=reader.fieldnames)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    content = text.getvalue().encode()
+                target.writestr(member.filename, content)
+    return output.getvalue()
+
+
 def _without_table(bundle: bytes, filename: str) -> bytes:
     """Return an archive with one required table removed."""
     output = io.BytesIO()
