@@ -10,7 +10,7 @@ Thanks for helping improve Transport NSW Timetables. Bug fixes, new feed support
 
 ## Development setup
 
-The integration supports Python 3.13 and later, matching the Home Assistant 2025.3 minimum. CI runs the full test and coverage suite on Python 3.14, then runs config-flow and subentry-setup smoke tests on Python 3.13 with `pytest-homeassistant==2025.3.0`.
+The integration supports Python 3.13 and later, matching the Home Assistant 2025.3 minimum. CI runs the full test and coverage suite on Python 3.14, then runs config-flow and subentry-setup smoke tests on Python 3.13 with the minimum-only legacy package `pytest-homeassistant-custom-component==0.13.221`. That package targets Home Assistant 2025.3.0 and pins pytest 8.3.4; the full suite continues to use the current `pytest-homeassistant` package.
 
 Use Python 3.14 for the full development suite:
 

@@ -13,7 +13,6 @@ from unittest.mock import patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.transportnsw_timetables.coordinator as coordinator_module
 from custom_components.transportnsw_timetables.const import (
@@ -26,6 +25,7 @@ from custom_components.transportnsw_timetables.const import (
     DOMAIN,
     SUBENTRY_TYPE_JOURNEY,
 )
+from tests.ha_compat import MockConfigEntry
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )

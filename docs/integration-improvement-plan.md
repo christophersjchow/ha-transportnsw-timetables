@@ -184,7 +184,7 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 
 **Own** harness, compatibility, contributor docs, integration-wide CI and final review.
 
-- Verify the advertised minimum HA version using a compatible Python interpreter, import, config flow and subentry setup. Home Assistant 2025.3 requires Python 3.13; keep the full suite on Python 3.14 and add a Python 3.13 smoke check pinned to `pytest-homeassistant==2025.3.0`. Keep checks and dependencies pinned.
+- Verify the advertised minimum HA version using a compatible Python interpreter, import, config flow and subentry setup. Home Assistant 2025.3 requires Python 3.13; keep the full suite on Python 3.14 and run the Python 3.13 smoke check with the minimum-only legacy package `pytest-homeassistant-custom-component==0.13.221`, which targets HA 2025.3.0 and pins pytest 8.3.4. Keep checks and dependencies pinned.
 - Correct `test-harness/README.md` to use its mounted integration directly. Keep synthetic card examples labelled as UI fixtures. Add offline commands for synthetic provider bytes through real HA setup and sensor output, a warm restart and partial outage recovery. Clearly distinguish illustrative ferry decks from provider values.
 - Review `.github/workflows/release.yaml`. Require exactly the Python, hassfest and HACS checks on the selected commit, using the latest applicable attempt. Wait for missing or pending checks, fail on required failures, and ignore unrelated runs. Exercise these cases and reruns with saved synthetic check data. Keep releases manual.
 - Reconcile docs with measured timings, API counts and failure policy. Review the combined diff twice, first for data correctness and lifecycle, then for performance and tests. Capture per-module coverage and a list of any unverified environment assumptions.
@@ -193,7 +193,7 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 
 ## Handoff checklist
 
-Each implementation agent should report its task ID, base revision, changed files, behaviour protected, validation results, before/after measurements where applicable, and any remaining dependency. Keep runtime changes separate from unrelated formatting. Follow AGENTS.md and CONTRIBUTING.md. Use Python 3.14 with `requirements_test.txt` for the full check set and Python 3.13 with `requirements_test_min_ha.txt` for the Home Assistant 2025.3 smoke check.
+Each implementation agent should report its task ID, base revision, changed files, behaviour protected, validation results, before/after measurements where applicable, and any remaining dependency. Keep runtime changes separate from unrelated formatting. Follow AGENTS.md and CONTRIBUTING.md. Use Python 3.14 with `requirements_test.txt` for the full check set and Python 3.13 with `requirements_test_min_ha.txt` for the Home Assistant 2025.3 smoke check; that isolated smoke environment uses the legacy `pytest-homeassistant-custom-component` package because the versioned official package is not published on PyPI.
 
 ```sh
 ruff check .
