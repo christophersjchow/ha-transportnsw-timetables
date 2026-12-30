@@ -23,6 +23,7 @@ from custom_components.transportnsw_timetables.const import (
     DOMAIN,
     SUBENTRY_TYPE_JOURNEY,
 )
+from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
 from tests.helpers import (
     ScriptedFeedClient,
     ScriptedFeedRecorder,
@@ -113,9 +114,9 @@ def _has_usable_departures(hass: HomeAssistant) -> bool:
 
 
 def _has_platform_enrichment(hass: HomeAssistant) -> bool:
-    """Return whether a published departure contains a live platform value."""
+    """Return whether the station board replaced T9's scheduled platform."""
     return any(
-        departure.get("platform")
+        departure.get("line") == "T9" and departure.get("platform") == "2"
         for state in _states(hass)
         for departure in state.attributes.get("departures", [])
     )
@@ -243,6 +244,12 @@ async def test_profile_cold_fresh_stale_and_reload(
         include_route_625=True,
         separate_bus_stands=True,
         separate_bus_origin=True,
+    )
+    scheduled_t9 = GtfsSchedule.from_zip(bundle, {"EPP", "PAR"}).journeys(
+        now_sydney(), {}, {"profile": Journey("profile", "EPP", "PAR")}
+    )["profile"]
+    assert (
+        next(item for item in scheduled_t9 if item["line"] == "T9")["platform"] == "1"
     )
 
     def make_client(session, api_key: str, feed, **kwargs) -> ScriptedFeedClient:
