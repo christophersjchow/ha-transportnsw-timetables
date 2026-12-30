@@ -945,6 +945,19 @@ class GtfsSchedule:
         occurrences_by_trip_date = {
             key: tuple(values) for key, values in occurrence_lists.items()
         }
+        occurrence_by_trip_stop: dict[
+            tuple[str, str, int, str], ScheduledOccurrence
+        ] = {}
+        for occurrence in scheduled_occurrences:
+            occurrence_by_trip_stop.setdefault(
+                (
+                    occurrence.trip_id,
+                    occurrence.service_date,
+                    occurrence.stop_sequence,
+                    occurrence.stop_id,
+                ),
+                occurrence,
+            )
         for service_day in service_days:
             active_services = active_services_by_day[service_day]
             service_date = service_dates[service_day]
@@ -962,47 +975,60 @@ class GtfsSchedule:
                         continue
                     arrival_trip = match.arrival_trip
                     next_stop = match.arrival_stop
-                    scheduled = _service_time(
-                        service_day, stop_time.departure_time, self.timezone
-                    )
-                    scheduled_arrival = (
-                        _service_time(
-                            service_day, next_stop.arrival_time, self.timezone
+                    origin_occurrence = occurrence_by_trip_stop.get(
+                        (
+                            trip.trip_id,
+                            service_date,
+                            stop_time.sequence,
+                            stop_time.stop_id,
                         )
-                        if next_stop.arrival_time
-                        else None
                     )
+                    if origin_occurrence is None or origin_occurrence.departure is None:
+                        scheduled = _service_time(
+                            service_day, stop_time.departure_time, self.timezone
+                        )
+                        origin_occurrence = ScheduledOccurrence(
+                            trip_id=trip.trip_id,
+                            service_date=service_date,
+                            stop_id=stop_time.stop_id,
+                            stop_sequence=stop_time.sequence,
+                            arrival=None,
+                            departure=scheduled,
+                        )
+                    else:
+                        scheduled = origin_occurrence.departure
+                    destination_occurrence = occurrence_by_trip_stop.get(
+                        (
+                            arrival_trip.trip_id,
+                            service_date,
+                            next_stop.sequence,
+                            next_stop.stop_id,
+                        )
+                    )
+                    if (
+                        destination_occurrence is None
+                        or destination_occurrence.arrival is None
+                    ):
+                        scheduled_arrival = (
+                            _service_time(
+                                service_day, next_stop.arrival_time, self.timezone
+                            )
+                            if next_stop.arrival_time
+                            else None
+                        )
+                        destination_occurrence = ScheduledOccurrence(
+                            trip_id=arrival_trip.trip_id,
+                            service_date=service_date,
+                            stop_id=next_stop.stop_id,
+                            stop_sequence=next_stop.sequence,
+                            arrival=scheduled_arrival,
+                            departure=None,
+                        )
+                    else:
+                        scheduled_arrival = destination_occurrence.arrival
                     status = realtime_by_occurrence.get((trip.trip_id, service_date))
                     arrival_status = realtime_by_occurrence.get(
                         (arrival_trip.trip_id, service_date)
-                    )
-                    origin_occurrence = ScheduledOccurrence(
-                        trip_id=trip.trip_id,
-                        service_date=service_date,
-                        stop_id=stop_time.stop_id,
-                        stop_sequence=stop_time.sequence,
-                        arrival=(
-                            _service_time(
-                                service_day, stop_time.arrival_time, self.timezone
-                            )
-                            if stop_time.arrival_time
-                            else None
-                        ),
-                        departure=scheduled,
-                    )
-                    destination_occurrence = ScheduledOccurrence(
-                        trip_id=arrival_trip.trip_id,
-                        service_date=service_date,
-                        stop_id=next_stop.stop_id,
-                        stop_sequence=next_stop.sequence,
-                        arrival=scheduled_arrival,
-                        departure=(
-                            _service_time(
-                                service_day, next_stop.departure_time, self.timezone
-                            )
-                            if next_stop.departure_time
-                            else None
-                        ),
                     )
                     origin_update = match_stop_update(
                         status,

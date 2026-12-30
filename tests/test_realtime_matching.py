@@ -89,6 +89,92 @@ def test_sequence_matches_repeated_stop_and_sequence_only_updates() -> None:
     )
 
 
+def test_duplicate_sequence_is_ambiguous_without_unique_combined_identity() -> None:
+    """Sequence-only duplicates and duplicate sequence/ID pairs cannot pick a call."""
+    day = "20261230"
+    duplicate_sequence = (
+        ScheduledOccurrence("TRIP", day, "A", 7, None, None),
+        ScheduledOccurrence("TRIP", day, "B", 7, None, None),
+    )
+    sequence_only = RealtimeTrip(
+        stops={(7, None): RealtimeStopUpdate(departure_delay=60)}
+    )
+
+    assert (
+        match_stop_update(sequence_only, duplicate_sequence[0], duplicate_sequence)
+        is None
+    )
+    assert (
+        match_stop_update(sequence_only, duplicate_sequence[1], duplicate_sequence)
+        is None
+    )
+
+    pair_duplicate = (
+        ScheduledOccurrence("TRIP", day, "A", 7, None, None),
+        ScheduledOccurrence("TRIP", day, "A", 7, None, None),
+    )
+    sequence_and_id = RealtimeTrip(
+        stops={(7, "A"): RealtimeStopUpdate(departure_delay=60)}
+    )
+
+    assert match_stop_update(sequence_and_id, pair_duplicate[0], pair_duplicate) is None
+
+
+def test_sequence_and_id_disambiguate_reused_sequence() -> None:
+    """A unique sequence/ID pair remains usable when sequence alone repeats."""
+    day = "20261230"
+    occurrences = (
+        ScheduledOccurrence("TRIP", day, "A", 7, None, None),
+        ScheduledOccurrence("TRIP", day, "B", 7, None, None),
+    )
+    update = RealtimeTrip(stops={(7, "B"): RealtimeStopUpdate(departure_delay=60)})
+
+    assert match_stop_update(update, occurrences[0], occurrences) is None
+    matched = match_stop_update(update, occurrences[1], occurrences)
+    assert matched is not None and matched.departure_delay == 60
+
+
+def test_undated_sequence_only_event_with_duplicate_sequence_is_unresolved() -> None:
+    """Absolute time does not legitimize an ambiguous sequence-only provider record."""
+    service_day = "20261228"
+    occurrences = (
+        ScheduledOccurrence(
+            "TRIP",
+            service_day,
+            "A",
+            7,
+            None,
+            datetime(2026, 12, 28, 9, 10, tzinfo=SYDNEY),
+        ),
+        ScheduledOccurrence(
+            "TRIP",
+            service_day,
+            "B",
+            7,
+            None,
+            datetime(2026, 12, 28, 9, 12, tzinfo=SYDNEY),
+        ),
+    )
+    update = RealtimeTrip(
+        stops={
+            (7, None): RealtimeStopUpdate(
+                departure_timestamp=int(
+                    datetime(2026, 12, 28, 9, 12, tzinfo=SYDNEY).timestamp()
+                )
+            )
+        }
+    )
+
+    assert (
+        resolve_realtime_updates(
+            {("TRIP", ""): update},
+            occurrences,
+            datetime(2026, 12, 28, 9, tzinfo=SYDNEY),
+        )
+        == {}
+    )
+
+
 def test_repeated_stop_id_without_sequence_is_rejected() -> None:
     """A station-only update cannot choose between two calls on one trip."""
     day = "20261230"
