@@ -35,7 +35,7 @@ def _check_run_pages(payload: object) -> list[Mapping[str, Any]]:
 
 def _attempt_order(run: Mapping[str, Any]) -> tuple[str, int]:
     """Return a stable order that selects the newest check attempt."""
-    timestamp = run.get("started_at") or run.get("created_at") or ""
+    timestamp = run.get("created_at") or ""
     return str(timestamp), int(run.get("id", 0))
 
 

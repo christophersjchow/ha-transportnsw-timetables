@@ -14,7 +14,7 @@ Install the Departures card from the Marketplace in this test instance, then add
 
 Open the **Transport test** dashboard. It has one card per mode and eight-carriage train and illustrative ferry-deck examples.
 
-The integration is already available from its mounted source at `/config/custom_components/transportnsw_timetables`. To load source edits, restart the Home Assistant container. If you choose to add the integration in this harness, open **Settings → Devices & services → Add integration** and select **Transport NSW Timetables**; do not install the integration from the Marketplace. The Departures card is separate and can be installed from the Marketplace as described above.
+The integration is already available from its mounted source at `/config/custom_components/transportnsw_timetables`. To load source edits, restart the Home Assistant container. If you choose to add the integration in this harness, open **Settings → Devices & services → Add integration** and select **Transport NSW Timetables**; do not install the integration from the Marketplace. This interactive setup requires a TfNSW API key and makes live provider requests. The Departures card is separate and can be installed from the Marketplace as described above. The offline pytest fixtures documented below make no provider requests.
 
 ## Offline integration checks
 
