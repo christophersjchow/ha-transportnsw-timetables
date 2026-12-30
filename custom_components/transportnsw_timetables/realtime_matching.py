@@ -81,26 +81,28 @@ def _updates_for_occurrence(
     target: ScheduledOccurrence,
     trip_occurrences: tuple[ScheduledOccurrence, ...],
 ) -> tuple[RealtimeStopUpdate, ...]:
-    """Match stop records by sequence and ID, rejecting ambiguous ID-only calls."""
+    """Match stop records by sequence and ID, rejecting ambiguous identities."""
     matches = []
     for update in _normalized_stop_updates(trip):
         if update.stop_sequence is None and update.stop_id is None:
             continue
+        same_identity = [
+            occurrence
+            for occurrence in trip_occurrences
+            if (
+                update.stop_sequence is None
+                or occurrence.stop_sequence == update.stop_sequence
+            )
+            and (update.stop_id is None or occurrence.stop_id == update.stop_id)
+        ]
+        if len(same_identity) != 1:
+            continue
+        unique_occurrence = same_identity[0]
         if (
-            update.stop_sequence is not None
-            and update.stop_sequence != target.stop_sequence
+            unique_occurrence.stop_id != target.stop_id
+            or unique_occurrence.stop_sequence != target.stop_sequence
         ):
             continue
-        if update.stop_id is not None and update.stop_id != target.stop_id:
-            continue
-        if update.stop_sequence is None:
-            same_id = [
-                occurrence
-                for occurrence in trip_occurrences
-                if occurrence.stop_id == update.stop_id
-            ]
-            if len(same_id) != 1:
-                continue
         matches.append(update)
     return tuple(matches)
 
@@ -127,7 +129,9 @@ def _undated_event_service_date(
     for update in _normalized_stop_updates(trip):
         if update.arrival_timestamp is None and update.departure_timestamp is None:
             continue
-        best_by_date: dict[str, tuple[float, float]] = {}
+        if update.stop_sequence is None and update.stop_id is None:
+            continue
+        matched_by_date: dict[str, list[ScheduledOccurrence]] = {}
         for target in occurrences:
             if (
                 update.stop_sequence is not None
@@ -136,14 +140,19 @@ def _undated_event_service_date(
                 continue
             if update.stop_id is not None and target.stop_id != update.stop_id:
                 continue
-            if update.stop_sequence is None and update.stop_id is None:
-                continue
+            matched_by_date.setdefault(target.service_date, []).append(target)
+        if any(len(matches) != 1 for matches in matched_by_date.values()):
+            return None
+
+        best_by_date: dict[str, tuple[float, float]] = {}
+        for service_date, targets in matched_by_date.items():
+            target = targets[0]
             for timestamp, expected in _event_times(update, target):
                 offset = timestamp - expected.timestamp()
                 candidate = (abs(offset), offset)
-                current = best_by_date.get(target.service_date)
+                current = best_by_date.get(service_date)
                 if current is None or candidate[0] < current[0]:
-                    best_by_date[target.service_date] = candidate
+                    best_by_date[service_date] = candidate
         if not best_by_date:
             continue
         best_delta = min(delta for delta, _ in best_by_date.values())
@@ -189,9 +198,9 @@ def _undated_context_service_date(
             for target in matches:
                 by_date.setdefault(target.service_date, []).append(target)
             for service_date, dated_matches in by_date.items():
-                # A stop ID repeated by this trip is insufficient without its
-                # sequence, even if the local day itself is otherwise unique.
-                if update.stop_sequence is None and len(dated_matches) != 1:
+                # Neither identity field can choose between duplicate calls;
+                # the pair must identify exactly one scheduled occurrence.
+                if len(dated_matches) != 1:
                     continue
                 if any(
                     event is not None and event.date() == local_now.date()

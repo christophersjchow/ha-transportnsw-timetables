@@ -813,6 +813,19 @@ def test_date_less_vehicle_occupancy_does_not_match_next_physical_day() -> None:
         else stop_time
         for stop_time in schedule.stop_times["PAR"]
     ]
+    # This synthetic edit must keep the stop and trip indexes consistent.
+    schedule.trip_stop_times["TRIP_550"] = [
+        replace(
+            stop_time,
+            departure_time=(
+                "24:45:00" if stop_time.stop_id == "EPP1" else stop_time.departure_time
+            ),
+            arrival_time=(
+                "25:30:00" if stop_time.stop_id == "PAR" else stop_time.arrival_time
+            ),
+        )
+        for stop_time in schedule.trip_stop_times["TRIP_550"]
+    ]
     actual = schedule.journeys(
         datetime(2026, 12, 29, 0, 30, tzinfo=ZoneInfo("Australia/Sydney")),
         {},
