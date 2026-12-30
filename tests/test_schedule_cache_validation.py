@@ -230,6 +230,24 @@ async def test_future_cache_timestamp_is_treated_as_stale(
     client.async_get_schedule.assert_awaited_once()
 
 
+async def test_fresh_cache_parse_releases_the_archive_bytes(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, freezer
+) -> None:
+    """A successfully parsed fresh cache is kept as a schedule, not a ZIP."""
+    freezer.move_to(now_sydney())
+    stores = _patch_store(monkeypatch)
+    coordinator = _coordinator(hass, _client())
+    stores[coordinator._store.key].data = _cache(
+        schedule_bundle(), (now_sydney() - timedelta(hours=1)).isoformat()
+    )
+
+    await coordinator._async_load_cached_schedule()
+
+    assert coordinator.schedule is not None
+    assert coordinator._cached_bundle is None
+    assert coordinator._cached_loaded_at is None
+
+
 async def test_expired_cache_is_not_parsed_when_refresh_succeeds(
     hass: HomeAssistant,
     monkeypatch: pytest.MonkeyPatch,
@@ -253,6 +271,8 @@ async def test_expired_cache_is_not_parsed_when_refresh_succeeds(
 
     assert parse_schedule.call_count == 1
     assert coordinator.schedule is not None
+    assert coordinator._cached_bundle is None
+    assert coordinator._cached_loaded_at is None
     client.async_get_schedule.assert_awaited_once()
 
 
@@ -278,6 +298,8 @@ async def test_expired_cache_is_parsed_once_for_failed_refresh_fallback(
     assert parse_schedule.call_count == 1
     assert coordinator.schedule is not None
     assert "journey" in result
+    assert coordinator._cached_bundle is None
+    assert coordinator._cached_loaded_at is None
     assert stores[coordinator._store.key].data == cached
     client.async_get_schedule.assert_awaited_once()
 
