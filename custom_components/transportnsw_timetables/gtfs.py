@@ -25,8 +25,8 @@ from .matching import (
 from .realtime_matching import (
     RealtimeStopUpdate,
     RealtimeTrip,
+    RealtimeStopMatcher,
     ScheduledOccurrence,
-    match_stop_update,
     resolve_realtime_updates,
 )
 from .tfnsw_realtime import (
@@ -958,6 +958,11 @@ class GtfsSchedule:
                 ),
                 occurrence,
             )
+        realtime_stop_matchers = {
+            key: RealtimeStopMatcher(status, occurrences_by_trip_date[key])
+            for key, status in realtime_by_occurrence.items()
+            if key in occurrences_by_trip_date and status.stops
+        }
         for service_day in service_days:
             active_services = active_services_by_day[service_day]
             service_date = service_dates[service_day]
@@ -1030,17 +1035,21 @@ class GtfsSchedule:
                     arrival_status = realtime_by_occurrence.get(
                         (arrival_trip.trip_id, service_date)
                     )
-                    origin_update = match_stop_update(
-                        status,
-                        origin_occurrence,
-                        occurrences_by_trip_date.get((trip.trip_id, service_date), ()),
+                    origin_matcher = realtime_stop_matchers.get(
+                        (trip.trip_id, service_date)
                     )
-                    destination_update = match_stop_update(
-                        arrival_status,
-                        destination_occurrence,
-                        occurrences_by_trip_date.get(
-                            (arrival_trip.trip_id, service_date), ()
-                        ),
+                    origin_update = (
+                        origin_matcher.match(origin_occurrence)
+                        if origin_matcher
+                        else None
+                    )
+                    destination_matcher = realtime_stop_matchers.get(
+                        (arrival_trip.trip_id, service_date)
+                    )
+                    destination_update = (
+                        destination_matcher.match(destination_occurrence)
+                        if destination_matcher
+                        else None
                     )
                     if (origin_update and origin_update.skipped) or (
                         destination_update and destination_update.skipped

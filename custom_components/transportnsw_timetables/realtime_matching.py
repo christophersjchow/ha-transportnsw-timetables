@@ -76,35 +76,80 @@ def _normalized_stop_updates(
     return tuple(result)
 
 
-def _updates_for_occurrence(
-    trip: RealtimeTrip,
-    target: ScheduledOccurrence,
-    trip_occurrences: tuple[ScheduledOccurrence, ...],
-) -> tuple[RealtimeStopUpdate, ...]:
-    """Match stop records by sequence and ID, rejecting ambiguous identities."""
-    matches = []
-    for update in _normalized_stop_updates(trip):
-        if update.stop_sequence is None and update.stop_id is None:
-            continue
-        same_identity = [
-            occurrence
-            for occurrence in trip_occurrences
-            if (
-                update.stop_sequence is None
-                or occurrence.stop_sequence == update.stop_sequence
+class RealtimeStopMatcher:
+    """An O(1) stop-update lookup compiled for one trip/service-date occurrence set."""
+
+    def __init__(
+        self,
+        trip: RealtimeTrip,
+        trip_occurrences: Iterable[ScheduledOccurrence],
+    ) -> None:
+        occurrences = tuple(trip_occurrences)
+        by_sequence: dict[int, list[ScheduledOccurrence]] = {}
+        by_stop_id: dict[str, list[ScheduledOccurrence]] = {}
+        by_pair: dict[tuple[int, str], list[ScheduledOccurrence]] = {}
+        for occurrence in occurrences:
+            by_sequence.setdefault(occurrence.stop_sequence, []).append(occurrence)
+            by_stop_id.setdefault(occurrence.stop_id, []).append(occurrence)
+            by_pair.setdefault(
+                (occurrence.stop_sequence, occurrence.stop_id), []
+            ).append(occurrence)
+
+        updates_by_occurrence: dict[
+            tuple[str, str, int, str], list[RealtimeStopUpdate]
+        ] = {}
+        for update in _normalized_stop_updates(trip):
+            if update.stop_sequence is None and update.stop_id is None:
+                continue
+            if update.stop_sequence is not None and update.stop_id is not None:
+                candidates = by_pair.get((update.stop_sequence, update.stop_id), ())
+            elif update.stop_sequence is not None:
+                candidates = by_sequence.get(update.stop_sequence, ())
+            else:
+                candidates = by_stop_id.get(update.stop_id, ())
+            if len(candidates) != 1:
+                continue
+            occurrence = candidates[0]
+            key = (
+                occurrence.trip_id,
+                occurrence.service_date,
+                occurrence.stop_sequence,
+                occurrence.stop_id,
             )
-            and (update.stop_id is None or occurrence.stop_id == update.stop_id)
-        ]
-        if len(same_identity) != 1:
-            continue
-        unique_occurrence = same_identity[0]
-        if (
-            unique_occurrence.stop_id != target.stop_id
-            or unique_occurrence.stop_sequence != target.stop_sequence
-        ):
-            continue
-        matches.append(update)
-    return tuple(matches)
+            updates_by_occurrence.setdefault(key, []).append(update)
+        self._updates_by_occurrence = {
+            key: tuple(updates) for key, updates in updates_by_occurrence.items()
+        }
+
+    def match(self, target: ScheduledOccurrence) -> RealtimeStopUpdate | None:
+        """Return the unique update compiled for this exact scheduled call."""
+        updates = self._updates_by_occurrence.get(
+            (
+                target.trip_id,
+                target.service_date,
+                target.stop_sequence,
+                target.stop_id,
+            ),
+            (),
+        )
+        return updates[0] if len(updates) == 1 else None
+
+
+def match_stop_update(
+    trip: RealtimeTrip | None,
+    target: ScheduledOccurrence,
+    trip_occurrences: Iterable[ScheduledOccurrence],
+) -> RealtimeStopUpdate | None:
+    """Pure convenience matcher for one lookup; journeys should reuse a compiled index."""
+    if trip is None:
+        return None
+    occurrences = tuple(
+        occurrence
+        for occurrence in trip_occurrences
+        if occurrence.trip_id == target.trip_id
+        and occurrence.service_date == target.service_date
+    )
+    return RealtimeStopMatcher(trip, occurrences).match(target)
 
 
 def _event_times(
@@ -277,21 +322,3 @@ def resolve_realtime_updates(
                     update, trip_id=trip_id, service_date=service_date
                 )
     return resolved
-
-
-def match_stop_update(
-    trip: RealtimeTrip | None,
-    target: ScheduledOccurrence,
-    trip_occurrences: Iterable[ScheduledOccurrence],
-) -> RealtimeStopUpdate | None:
-    """Return the one update for a stop call, preserving repeated-stop identity."""
-    if trip is None:
-        return None
-    occurrences = tuple(
-        occurrence
-        for occurrence in trip_occurrences
-        if occurrence.trip_id == target.trip_id
-        and occurrence.service_date == target.service_date
-    )
-    matches = _updates_for_occurrence(trip, target, occurrences)
-    return matches[0] if len(matches) == 1 else None
