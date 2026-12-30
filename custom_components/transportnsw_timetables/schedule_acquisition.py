@@ -45,6 +45,15 @@ class _Archive:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class _ArchiveExpiry:
+    """Timer cancellation handle tied to the archive it expires."""
+
+    archive: _Archive
+    token: object
+    cancel: Callable[[], None]
+
+
 class ScheduleAcquisition:
     """Own shared TfNSW request spacing and validated archive handoff state."""
 
@@ -63,7 +72,7 @@ class ScheduleAcquisition:
         self._max_handoffs = max_handoffs
         self._rate_limiters: dict[tuple[str, str], TfNSWRateLimiter] = {}
         self._archives: OrderedDict[tuple[str, str, str], _Archive] = OrderedDict()
-        self._expiry_callbacks: dict[tuple[str, str, str], Callable[[], None]] = {}
+        self._expiry_callbacks: dict[tuple[str, str, str], _ArchiveExpiry] = {}
         self._inflight: dict[tuple[str, str, str], asyncio.Task[_Archive]] = {}
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_shutdown)
 
@@ -189,21 +198,29 @@ class ScheduleAcquisition:
         """Schedule release of an abandoned wizard archive at its TTL boundary."""
         self._cancel_expiry(scope)
         delay = max(0.0, archive.expires_at - self._monotonic())
-        self._expiry_callbacks[scope] = async_call_later(
+        token = object()
+        cancel = async_call_later(
             self._hass,
             delay,
-            lambda _now: self._expire_archive(scope, archive),
+            lambda _now: self._expire_archive(scope, archive, token),
         )
+        self._expiry_callbacks[scope] = _ArchiveExpiry(archive, token, cancel)
 
     @callback
     def _expire_archive(
         self,
         scope: tuple[str, str, str],
         archive: _Archive,
+        token: object,
     ) -> None:
         """Release the same archive instance when its timer expires."""
+        expiry = self._expiry_callbacks.get(scope)
+        if expiry is None or expiry.archive is not archive or expiry.token is not token:
+            return
+        if self._archives.get(scope) is not archive:
+            return
         self._expiry_callbacks.pop(scope, None)
-        self._drop_archive(scope, archive)
+        self._archives.pop(scope, None)
 
     def _drop_archive(
         self,
@@ -217,15 +234,15 @@ class ScheduleAcquisition:
 
     def _cancel_expiry(self, scope: tuple[str, str, str]) -> None:
         """Cancel the timer for an archive removed before its TTL expires."""
-        cancel = self._expiry_callbacks.pop(scope, None)
-        if cancel is not None:
-            cancel()
+        expiry = self._expiry_callbacks.pop(scope, None)
+        if expiry is not None:
+            expiry.cancel()
 
     @callback
     def _async_shutdown(self, _event: Any) -> None:
         """Release archives and stop shared requests when Home Assistant stops."""
-        for cancel in self._expiry_callbacks.values():
-            cancel()
+        for expiry in self._expiry_callbacks.values():
+            expiry.cancel()
         self._expiry_callbacks.clear()
         self._archives.clear()
         for task in self._inflight.values():
