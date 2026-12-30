@@ -157,6 +157,9 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self._log_missing_stop_ids(schedule)
                 self._schedule_loaded_at = loaded_at
                 self._schedule_retry_after = None
+                # A successful provider result supersedes any older stored
+                # cache even if a prior Store read failed and this write does too.
+                self._cache_loaded = True
                 try:
                     await self._store.async_save(
                         {
