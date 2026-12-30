@@ -29,7 +29,7 @@ from .const import (
 )
 from .coordinator import TransportNSWCoordinator
 from .gtfs import Journey
-from .ha_compat import get_subentries_of_type
+from .ha_compat import get_subentries_of_type, start_reauth_if_available
 from .schedule_acquisition import async_get_schedule_acquisition
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -148,7 +148,8 @@ async def _async_first_refresh(
     except Exception as err:
         if isinstance(err, ConfigEntryAuthFailed):
             if coordinator.config_entry is not None:
-                coordinator.config_entry.async_start_reauth_if_available(
+                start_reauth_if_available(
+                    coordinator.config_entry,
                     coordinator.hass,
                     data={CONF_FEED_ID: feed_id},
                 )
