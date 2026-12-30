@@ -165,58 +165,110 @@ def _event_times(
     return tuple((timestamp, expected) for timestamp, expected in values if expected)
 
 
-# TODO: Remove this baseline exception after matching helper extraction (task K).
-def _undated_event_service_date(  # noqa: C901
+def _event_occurrences_by_service_date(
+    update: RealtimeStopUpdate,
+    occurrences: tuple[ScheduledOccurrence, ...],
+) -> dict[str, list[ScheduledOccurrence]]:
+    """Group occurrences that match one provider stop identity by service date."""
+    matched_by_date: dict[str, list[ScheduledOccurrence]] = {}
+    for target in occurrences:
+        if (
+            update.stop_sequence is not None
+            and target.stop_sequence != update.stop_sequence
+        ):
+            continue
+        if update.stop_id is not None and target.stop_id != update.stop_id:
+            continue
+        matched_by_date.setdefault(target.service_date, []).append(target)
+    return matched_by_date
+
+
+def _event_offsets_by_service_date(
+    update: RealtimeStopUpdate,
+    matched_by_date: Mapping[str, list[ScheduledOccurrence]],
+) -> dict[str, tuple[float, float]]:
+    """Keep the closest absolute event offset for each unique service date."""
+    best_by_date: dict[str, tuple[float, float]] = {}
+    for service_date, targets in matched_by_date.items():
+        target = targets[0]
+        for timestamp, expected in _event_times(update, target):
+            offset = timestamp - expected.timestamp()
+            candidate = (abs(offset), offset)
+            current = best_by_date.get(service_date)
+            if current is None or candidate[0] < current[0]:
+                best_by_date[service_date] = candidate
+    return best_by_date
+
+
+def _closest_event_service_dates(
+    best_by_date: Mapping[str, tuple[float, float]],
+) -> set[str]:
+    """Return dates whose event offset is within one second of the closest."""
+    best_delta = min(delta for delta, _ in best_by_date.values())
+    return {
+        service_date
+        for service_date, (delta, _) in best_by_date.items()
+        if abs(delta - best_delta) < 1
+    }
+
+
+def _candidate_event_service_date(
+    update: RealtimeStopUpdate,
+    occurrences: tuple[ScheduledOccurrence, ...],
+) -> tuple[bool, str | None]:
+    """Return ambiguity and the unique plausible date for one absolute event."""
+    matched_by_date = _event_occurrences_by_service_date(update, occurrences)
+    if any(len(matches) != 1 for matches in matched_by_date.values()):
+        return True, None
+
+    best_by_date = _event_offsets_by_service_date(update, matched_by_date)
+    if not best_by_date:
+        return False, None
+    best_dates = _closest_event_service_dates(best_by_date)
+    if len(best_dates) != 1:
+        return True, None
+
+    service_date = next(iter(best_dates))
+    offset = best_by_date[service_date][1]
+    if not _MIN_PLAUSIBLE_EVENT_OFFSET <= offset <= _MAX_PLAUSIBLE_EVENT_OFFSET:
+        return True, None
+    return False, service_date
+
+
+def _candidate_event_service_dates(
     trip: RealtimeTrip,
     occurrences: tuple[ScheduledOccurrence, ...],
-) -> str | None:
-    """Choose the only service date supported by absolute event timestamps."""
+) -> set[str] | None:
+    """Collect absolute-event dates, returning ``None`` for any ambiguity."""
     service_dates: set[str] = set()
     for update in _normalized_stop_updates(trip):
         if update.arrival_timestamp is None and update.departure_timestamp is None:
             continue
         if update.stop_sequence is None and update.stop_id is None:
             continue
-        matched_by_date: dict[str, list[ScheduledOccurrence]] = {}
-        for target in occurrences:
-            if (
-                update.stop_sequence is not None
-                and target.stop_sequence != update.stop_sequence
-            ):
-                continue
-            if update.stop_id is not None and target.stop_id != update.stop_id:
-                continue
-            matched_by_date.setdefault(target.service_date, []).append(target)
-        if any(len(matches) != 1 for matches in matched_by_date.values()):
+        ambiguous, service_date = _candidate_event_service_date(update, occurrences)
+        if ambiguous:
             return None
+        if service_date is not None:
+            service_dates.add(service_date)
+    return service_dates
 
-        best_by_date: dict[str, tuple[float, float]] = {}
-        for service_date, targets in matched_by_date.items():
-            target = targets[0]
-            for timestamp, expected in _event_times(update, target):
-                offset = timestamp - expected.timestamp()
-                candidate = (abs(offset), offset)
-                current = best_by_date.get(service_date)
-                if current is None or candidate[0] < current[0]:
-                    best_by_date[service_date] = candidate
-        if not best_by_date:
-            continue
-        best_delta = min(delta for delta, _ in best_by_date.values())
-        best_dates = {
-            service_date
-            for service_date, (delta, _) in best_by_date.items()
-            if abs(delta - best_delta) < 1
-        }
-        if len(best_dates) != 1:
-            return None
-        service_date = next(iter(best_dates))
-        offset = best_by_date[service_date][1]
-        if not _MIN_PLAUSIBLE_EVENT_OFFSET <= offset <= _MAX_PLAUSIBLE_EVENT_OFFSET:
-            return None
-        service_dates.add(service_date)
-    if len(service_dates) == 1:
-        return next(iter(service_dates))
-    return None
+
+def _resolve_unique_service_date(service_dates: set[str] | None) -> str | None:
+    """Return a date only when all absolute events agree on exactly one."""
+    if service_dates is None or len(service_dates) != 1:
+        return None
+    return next(iter(service_dates))
+
+
+def _undated_event_service_date(
+    trip: RealtimeTrip,
+    occurrences: tuple[ScheduledOccurrence, ...],
+) -> str | None:
+    """Choose the only service date supported by absolute event timestamps."""
+    return _resolve_unique_service_date(
+        _candidate_event_service_dates(trip, occurrences)
+    )
 
 
 def _undated_context_service_date(

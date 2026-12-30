@@ -333,6 +333,85 @@ def test_ambiguous_undated_absolute_event_is_not_assigned() -> None:
     )
 
 
+def test_event_candidate_generation_selects_the_matching_service_date() -> None:
+    """Candidate generation keeps the unique date nearest an absolute event."""
+    occurrences = (
+        ScheduledOccurrence(
+            "TRIP",
+            "20261228",
+            "REP",
+            1,
+            None,
+            datetime(2026, 12, 28, 9, 10, tzinfo=SYDNEY),
+        ),
+        ScheduledOccurrence(
+            "TRIP",
+            "20261229",
+            "REP",
+            1,
+            None,
+            datetime(2026, 12, 29, 9, 10, tzinfo=SYDNEY),
+        ),
+    )
+    trip = RealtimeTrip(
+        trip_id="TRIP",
+        stops={
+            (1, "REP"): RealtimeStopUpdate(
+                departure_timestamp=int(
+                    datetime(2026, 12, 29, 9, 10, tzinfo=SYDNEY).timestamp()
+                )
+            )
+        },
+    )
+
+    candidates = realtime_matching._candidate_event_service_dates(trip, occurrences)
+
+    assert candidates == {"20261229"}
+    assert realtime_matching._resolve_unique_service_date(candidates) == "20261229"
+
+
+def test_event_candidate_generation_rejects_duplicate_occurrence_identity() -> None:
+    """Two occurrences with the same identity on one date remain ambiguous."""
+    first = ScheduledOccurrence(
+        "TRIP",
+        "20261228",
+        "REP",
+        1,
+        None,
+        datetime(2026, 12, 28, 9, 10, tzinfo=SYDNEY),
+    )
+    duplicate = ScheduledOccurrence(
+        "TRIP",
+        "20261228",
+        "REP",
+        1,
+        None,
+        datetime(2026, 12, 28, 9, 11, tzinfo=SYDNEY),
+    )
+    trip = RealtimeTrip(
+        trip_id="TRIP",
+        stops={
+            (1, "REP"): RealtimeStopUpdate(
+                departure_timestamp=int(
+                    datetime(2026, 12, 28, 9, 10, tzinfo=SYDNEY).timestamp()
+                )
+            )
+        },
+    )
+
+    assert (
+        realtime_matching._candidate_event_service_dates(trip, (first, duplicate))
+        is None
+    )
+
+
+def test_unique_service_date_resolution_rejects_conflicting_candidates() -> None:
+    """Different event dates cannot be combined into one trip service date."""
+    assert (
+        realtime_matching._resolve_unique_service_date({"20261228", "20261229"}) is None
+    )
+
+
 def test_exact_service_date_takes_precedence_over_undated_update() -> None:
     """A less-specific undated record cannot replace an exact dated record."""
     occurrence = ScheduledOccurrence(
