@@ -7,10 +7,12 @@ import base64
 import binascii
 import logging
 from datetime import datetime
+from time import perf_counter
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -32,6 +34,7 @@ from .const import (
 from .gtfs import (
     GtfsSchedule,
     Journey,
+    RealtimeTrip,
     parse_trip_updates,
     parse_vehicle_positions,
 )
@@ -56,12 +59,14 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         feed_id: str,
         *,
         schedule_acquisition: ScheduleAcquisition | None = None,
+        config_entry: ConfigEntry | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
             hass,
             logger=_LOGGER,
             name="Transport NSW Timetables",
+            config_entry=config_entry,
             update_interval=DEFAULT_SCAN_INTERVAL,
         )
         self.client = client
@@ -89,6 +94,12 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         self._departure_boards: dict[str, list[BoardDeparture]] = {}
         self._departure_boards_updated_at: dict[str, datetime] = {}
         self._departure_boards_retry_after: dict[str, datetime] = {}
+        self._realtime: dict[tuple[str, str], RealtimeTrip] = {}
+        self._vehicle_occupancy: dict[tuple[str, str], str] = {}
+        self._refresh_generation = 0
+        self._stopped = False
+        self._initial_refresh_task: asyncio.Task[Exception | None] | None = None
+        self._optional_refresh_task: asyncio.Task[None] | None = None
         self._store: Store[dict[str, str]] = Store(
             hass, 1, f"{DOMAIN}_{entry_id}_{feed_id}_schedule"
         )
@@ -110,9 +121,12 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             return
         try:
             cached = await self._store.async_load()
-        except HomeAssistantError, OSError, ValueError, TypeError, KeyError:
+        except (HomeAssistantError, OSError, ValueError, TypeError, KeyError) as err:
             # Storage failures should fall through to the provider.
-            _LOGGER.warning("Could not read the cached TfNSW timetable")
+            _LOGGER.warning(
+                "Could not read the cached TfNSW timetable (%s)",
+                type(err).__name__,
+            )
             return
         self._cache_loaded = True
         if not isinstance(cached, dict):
@@ -174,11 +188,19 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
             self._cached_loaded_at = None
             self._schedule_loaded_at = None
 
-    # TODO: Remove this baseline exception when refresh stages are extracted (task F).
-    async def _async_update_data(  # noqa: C901
-        self,
-    ) -> dict[str, list[dict[str, Any]]]:
-        """Refresh realtime data and download each timetable at most daily."""
+    async def _async_update_data(self) -> dict[str, list[dict[str, Any]]]:
+        """Publish current schedule data and start optional live enrichment."""
+        self._refresh_generation += 1
+        generation = self._refresh_generation
+        await self._async_refresh_schedule_if_due()
+        if self.schedule is None:
+            raise UpdateFailed("The TfNSW timetable is not available")
+        departures = await self._async_build_departures()
+        self._async_start_optional_refresh(generation)
+        return departures
+
+    async def _async_refresh_schedule_if_due(self) -> None:
+        """Load a valid schedule before any optional endpoint work starts."""
         await self._async_load_cached_schedule()
         now = dt_util.now()
         refresh_due = (
@@ -189,101 +211,96 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         retry_ready = (
             self._schedule_retry_after is None or now >= self._schedule_retry_after
         )
-        if refresh_due and retry_ready:
+        if not refresh_due or not retry_ready:
+            return
+
+        started = perf_counter()
+        try:
+            acquired = await self.schedule_acquisition.async_acquire(
+                self.client, self._async_parse_schedule, consume_handoff=True
+            )
+            loaded_at = acquired.fetched_at.astimezone(dt_util.now().tzinfo)
+            self.schedule = acquired.value
+            self._log_missing_stop_ids(self.schedule)
+            self._schedule_loaded_at = loaded_at
+            self._cached_bundle = None
+            self._cached_loaded_at = None
+            self._schedule_retry_after = None
+            self._realtime = {}
+            self._vehicle_occupancy = {}
+            # A successful provider result supersedes any older stored cache
+            # even if the Store read or write failed.
+            self._cache_loaded = True
             try:
-
-                async def parse_schedule(bundle: bytes) -> GtfsSchedule:
-                    return await self.hass.async_add_executor_job(
-                        GtfsSchedule.from_zip, bundle, self.stop_ids
-                    )
-
-                acquired = await self.schedule_acquisition.async_acquire(
-                    self.client, parse_schedule, consume_handoff=True
+                cache = await self.hass.async_add_executor_job(
+                    _encode_schedule_bundle, acquired.bundle, loaded_at
                 )
-                loaded_at = acquired.fetched_at.astimezone(dt_util.now().tzinfo)
-                self.schedule = acquired.value
-                self._log_missing_stop_ids(self.schedule)
-                self._schedule_loaded_at = loaded_at
-                self._cached_bundle = None
-                self._cached_loaded_at = None
-                self._schedule_retry_after = None
-                # A successful provider result supersedes any older stored
-                # cache even if a prior Store read failed and this write does too.
-                self._cache_loaded = True
-                try:
-                    cache = await self.hass.async_add_executor_job(
-                        _encode_schedule_bundle, acquired.bundle, loaded_at
-                    )
-                    await self._store.async_save(cache)
-                except HomeAssistantError, OSError, TypeError, ValueError:
-                    # A write failure must not discard the fresh schedule.
-                    _LOGGER.warning("Could not persist the TfNSW timetable cache")
-            except (TfNSWApiError, ValueError, OSError) as err:
-                self._schedule_retry_after = now + SCHEDULE_RETRY_INTERVAL
-                await self._async_restore_cached_schedule()
-                if self.schedule is None:
-                    raise UpdateFailed(
-                        f"Could not load the TfNSW timetable: {err}"
-                    ) from err
+                await self._store.async_save(cache)
+            except (HomeAssistantError, OSError, TypeError, ValueError) as err:
                 _LOGGER.warning(
-                    "Could not refresh the TfNSW timetable; using the cached copy: %s",
+                    "Could not persist the TfNSW timetable cache (%s)",
+                    type(err).__name__,
+                )
+        except (TfNSWApiError, ValueError, OSError) as err:
+            self._schedule_retry_after = now + SCHEDULE_RETRY_INTERVAL
+            await self._async_restore_cached_schedule()
+            if self.schedule is None:
+                if _is_auth_failure(err):
+                    raise ConfigEntryAuthFailed(
+                        f"TfNSW rejected the credentials for {self.feed_name}"
+                    ) from err
+                raise UpdateFailed(
+                    f"Could not load the TfNSW timetable for {self.feed_name}: {err}",
+                    retry_after=SCHEDULE_RETRY_INTERVAL.total_seconds(),
+                ) from err
+            if _is_auth_failure(err):
+                _LOGGER.error(
+                    "TfNSW timetable authentication failed for %s; using the "
+                    "cached schedule while waiting for credentials to be fixed",
+                    self.feed_name,
+                )
+            else:
+                _LOGGER.warning(
+                    "Could not refresh the TfNSW timetable for %s; "
+                    "using the cached copy: %s",
+                    self.feed_name,
                     err,
                 )
+        finally:
+            _log_stage_duration(self.feed_name, "schedule", started)
 
-        try:
-            payload = await self.client.async_get_trip_updates()
-            realtime = await self.hass.async_add_executor_job(
-                parse_trip_updates, payload
-            )
-        except (TfNSWApiError, ValueError, OSError) as err:
-            raise UpdateFailed(f"Could not refresh TfNSW realtime data: {err}") from err
+    async def _async_parse_schedule(self, bundle: bytes) -> GtfsSchedule:
+        """Parse one archive away from Home Assistant's event loop."""
+        return await self.hass.async_add_executor_job(
+            GtfsSchedule.from_zip, bundle, self.stop_ids
+        )
 
-        vehicle_occupancy: dict[tuple[str, str], str] = {}
-        if (
-            self._vehicle_positions_retry_after is None
-            or now >= self._vehicle_positions_retry_after
-        ):
-            try:
-                position_payload = await self.client.async_get_vehicle_positions()
-                vehicle_occupancy = await self.hass.async_add_executor_job(
-                    parse_vehicle_positions, position_payload
-                )
-                self._vehicle_positions_retry_after = None
-            except (TfNSWApiError, ValueError, OSError) as err:
-                self._vehicle_positions_retry_after = (
-                    now + VEHICLE_POSITIONS_RETRY_INTERVAL
-                )
-                if isinstance(err, TfNSWApiError) and err.status in {401, 403}:
-                    _LOGGER.warning(
-                        "TfNSW vehicle positions are unavailable for %s "
-                        "(HTTP %s); check API product access and request limits. "
-                        "Departures will continue without this occupancy data.",
-                        self.feed_name,
-                        err.status,
-                    )
-                else:
-                    _LOGGER.warning(
-                        "Could not refresh TfNSW vehicle positions for %s; "
-                        "departures will continue without this occupancy data: %s",
-                        self.feed_name,
-                        err,
-                    )
-
+    async def _async_build_departures(
+        self, now: datetime | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Project the current schedule and optional state into card rows."""
         if self.schedule is None:
-            raise UpdateFailed("The TfNSW timetable is not available")
+            return {}
+        started = perf_counter()
         departures = await self.hass.async_add_executor_job(
             self.schedule.journeys,
-            dt_util.now(),
-            realtime,
+            now or dt_util.now(),
+            self._realtime,
             self.journeys,
-            vehicle_occupancy,
+            self._vehicle_occupancy,
         )
-        await self._async_refresh_departure_boards(now, departures)
+        self._merge_departure_board_platforms(departures)
+        _log_stage_duration(self.feed_name, "departure projection", started)
+        return departures
+
+    def _merge_departure_board_platforms(
+        self, departures: dict[str, list[dict[str, Any]]]
+    ) -> None:
+        """Apply the last valid optional station-board data to each journey."""
         for journey_id, items in departures.items():
             origin_stop_id = self.journeys[journey_id].origin_stop_id
-            enriched = merge_platforms(
-                items, self._departure_boards.get(origin_stop_id, [])
-            )
+            board = self._departure_boards.get(origin_stop_id, [])
+            enriched = merge_platforms(items, board)
             live_matches = sum(
                 1
                 for original, updated in zip(items, enriched, strict=True)
@@ -297,7 +314,6 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 self.feed_name,
                 origin_stop_id,
             )
-            board = self._departure_boards.get(origin_stop_id, [])
             _LOGGER.debug(
                 "Platform lookup for %s origin stop %s: board lines=%s; "
                 "upcoming trips=%s",
@@ -307,91 +323,200 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 [f"{item.get('line')}@{item.get('scheduled')}" for item in items[:5]],
             )
             departures[journey_id] = enriched
-        return departures
+
+    def _async_start_optional_refresh(self, generation: int) -> None:
+        """Start a single entry-owned sequence for optional live endpoints."""
+        task = self._optional_refresh_task
+        if self._stopped or (task is not None and not task.done()):
+            return
+        refresh = self._async_refresh_optional_data(generation)
+        if self.config_entry is not None:
+            task = self.config_entry.async_create_background_task(
+                self.hass,
+                refresh,
+                name=f"{DOMAIN} {self.feed_id} optional refresh",
+                eager_start=False,
+            )
+        else:
+            task = self.hass.async_create_background_task(
+                refresh,
+                f"{DOMAIN} {self.feed_id} optional refresh",
+                eager_start=False,
+            )
+        self._optional_refresh_task = task
+        task.add_done_callback(self._async_optional_refresh_finished)
+
+    async def _async_refresh_optional_data(self, generation: int) -> None:
+        """Refresh live trip, occupancy and platform data in bounded order."""
+        await self._async_refresh_trip_updates(generation)
+        if not self._is_generation_current(generation):
+            return
+        await self._async_refresh_vehicle_positions(generation)
+        if not self._is_generation_current(generation):
+            return
+        departures = await self._async_build_departures()
+        await self._async_refresh_departure_boards(generation, departures)
+
+    async def _async_refresh_trip_updates(self, generation: int) -> None:
+        """Fetch realtime trip estimates without blocking scheduled rows."""
+        started = perf_counter()
+        try:
+            payload = await self.client.async_get_trip_updates()
+            realtime = await self.hass.async_add_executor_job(
+                parse_trip_updates, payload
+            )
+        except (TfNSWApiError, ValueError, OSError) as err:
+            if not self._is_generation_current(generation):
+                return
+            self._realtime = {}
+            self._log_optional_failure("trip updates", err)
+        else:
+            if not self._is_generation_current(generation):
+                return
+            self._realtime = realtime
+        finally:
+            _log_stage_duration(self.feed_name, "trip updates", started)
+        await self._async_publish_generation(generation)
+
+    async def _async_refresh_vehicle_positions(self, generation: int) -> None:
+        """Fetch optional vehicle occupancy on its slower retry interval."""
+        now = dt_util.now()
+        if (
+            self._vehicle_positions_retry_after is not None
+            and now < self._vehicle_positions_retry_after
+        ):
+            return
+        started = perf_counter()
+        try:
+            payload = await self.client.async_get_vehicle_positions()
+            occupancy = await self.hass.async_add_executor_job(
+                parse_vehicle_positions, payload
+            )
+        except (TfNSWApiError, ValueError, OSError) as err:
+            if not self._is_generation_current(generation):
+                return
+            self._vehicle_occupancy = {}
+            self._vehicle_positions_retry_after = now + VEHICLE_POSITIONS_RETRY_INTERVAL
+            self._log_optional_failure("vehicle positions", err)
+        else:
+            if not self._is_generation_current(generation):
+                return
+            self._vehicle_occupancy = occupancy
+            self._vehicle_positions_retry_after = None
+        finally:
+            _log_stage_duration(self.feed_name, "vehicle positions", started)
+        await self._async_publish_generation(generation)
+
+    async def _async_publish_generation(self, generation: int) -> None:
+        """Publish an optional update only if its refresh cycle is still current."""
+        if not self._is_generation_current(generation):
+            return
+        departures = await self._async_build_departures()
+        if self._is_generation_current(generation):
+            self.async_set_updated_data(departures)
+
+    def _is_generation_current(self, generation: int) -> bool:
+        """Check that a refresh result still belongs to the active feed cycle."""
+        return generation == self._refresh_generation and not self._stopped
+
+    def _log_optional_failure(self, endpoint: str, err: Exception) -> None:
+        """Log an optional endpoint failure without hiding scheduled departures."""
+        if _is_auth_failure(err):
+            status = err.status if isinstance(err, TfNSWApiError) else "unknown"
+            _LOGGER.warning(
+                "TfNSW %s are unavailable for %s (HTTP %s); scheduled departures "
+                "will remain available without this live data",
+                endpoint,
+                self.feed_name,
+                status,
+            )
+        else:
+            _LOGGER.warning(
+                "Could not refresh TfNSW %s for %s; scheduled departures will "
+                "remain available without this live data: %s",
+                endpoint,
+                self.feed_name,
+                err,
+            )
+
+    def _async_optional_refresh_finished(self, task: asyncio.Task[None]) -> None:
+        """Release a finished task and report unexpected stage failures."""
+        if self._optional_refresh_task is task:
+            self._optional_refresh_task = None
+        if task.cancelled():
+            return
+        if (err := task.exception()) is not None:
+            _LOGGER.error(
+                "Unexpected optional TfNSW refresh failure for %s",
+                self.feed_name,
+                exc_info=(type(err), err, err.__traceback__),
+            )
 
     async def _async_refresh_departure_boards(
         self,
-        now: datetime,
+        generation: int,
         departures: dict[str, list[dict[str, Any]]],
     ) -> None:
-        """Refresh one shared station board per distinct journey origin when due."""
+        """Refresh due origin boards sequentially to bound optional requests."""
         if self.feed_id == "buses":
             return
-        fetch_board = getattr(self.client, "async_get_departure_board", None)
-        if not callable(fetch_board):
+        if not callable(getattr(self.client, "async_get_departure_board", None)):
             return
-        due: list[tuple[str, datetime]] = []
+        now = dt_util.now()
         for stop_id in sorted(self.origin_stop_ids):
-            updated_at = self._departure_boards_updated_at.get(stop_id)
-            retry_after = self._departure_boards_retry_after.get(stop_id)
-            if (
-                updated_at is None
-                or now - updated_at >= DEPARTURE_BOARD_REFRESH_INTERVAL
-            ) and (retry_after is None or now >= retry_after):
-                query_times = []
-                for journey_id, journey in self.journeys.items():
-                    if journey.origin_stop_id != stop_id:
-                        continue
-                    for item in departures.get(journey_id, []):
-                        scheduled_value = item.get("scheduled")
-                        if (
-                            isinstance(scheduled_value, str)
-                            and (scheduled := dt_util.parse_datetime(scheduled_value))
-                            is not None
-                            and scheduled >= now
-                        ):
-                            query_times.append(scheduled)
-                query_at = min(query_times, default=now)
-                due.append((stop_id, query_at))
-        await asyncio.gather(
-            *(
-                self._async_refresh_departure_board(stop_id, now, query_at)
-                for stop_id, query_at in due
+            if not self._is_generation_current(generation):
+                return
+            if not self._departure_board_is_due(stop_id, now):
+                continue
+            query_at = _departure_board_query_time(
+                stop_id, now, self.journeys, departures
             )
-        )
+            await self._async_refresh_departure_board(
+                stop_id, now, query_at, generation
+            )
+
+    def _departure_board_is_due(self, stop_id: str, now: datetime) -> bool:
+        """Return whether one origin's station board can be refreshed now."""
+        updated_at = self._departure_boards_updated_at.get(stop_id)
+        retry_after = self._departure_boards_retry_after.get(stop_id)
+        return (
+            updated_at is None or now - updated_at >= DEPARTURE_BOARD_REFRESH_INTERVAL
+        ) and (retry_after is None or now >= retry_after)
 
     async def _async_refresh_departure_board(
-        self, stop_id: str, now: datetime, query_at: datetime
+        self,
+        stop_id: str,
+        now: datetime,
+        query_at: datetime,
+        generation: int,
     ) -> None:
-        """Fetch and parse one origin's platform assignments, keeping failures optional."""
+        """Fetch one origin's platform assignments, keeping failures optional."""
+        if self.schedule is None or stop_id not in self.schedule.stops:
+            return
+        started = perf_counter()
         try:
-            if self.schedule is None or stop_id not in self.schedule.stops:
-                return
             stop_name = self.schedule.stops[stop_id].name
             payload = await self.client.async_get_departure_board(stop_name, query_at)
+            if not self._is_generation_current(generation):
+                return
             board = await self.hass.async_add_executor_job(
                 parse_departure_board, payload
             )
-            board_lines: dict[str, list[datetime]] = {}
-            for event in board:
-                board_lines.setdefault(event.line, []).append(event.scheduled)
-            board_summary = [
-                (
-                    f"{line} ({len(times)}; "
-                    f"{min(times).isoformat()}..{max(times).isoformat()})"
-                )
-                for line, times in sorted(board_lines.items())
-            ]
-            _LOGGER.debug(
-                "Parsed %d live platform event(s) for %s origin stop %s at %s: %s",
-                len(board),
-                self.feed_name,
-                stop_id,
-                query_at.isoformat(),
-                board_summary,
-            )
+            if not self._is_generation_current(generation):
+                return
         except (TfNSWApiError, ValueError, OSError) as err:
+            if not self._is_generation_current(generation):
+                return
             self._departure_boards.pop(stop_id, None)
             self._departure_boards_retry_after[stop_id] = (
                 now + DEPARTURE_BOARD_RETRY_INTERVAL
             )
-            if isinstance(err, TfNSWApiError) and err.status in {401, 403}:
+            if _is_auth_failure(err):
                 _LOGGER.warning(
                     "TfNSW departure-board data is unavailable for %s (HTTP %s); "
-                    "check Trip Planner API access. Departures continue without "
-                    "live platform data.",
+                    "departures continue without live platform data",
                     self.feed_name,
-                    err.status,
+                    err.status if isinstance(err, TfNSWApiError) else "unknown",
                 )
             else:
                 _LOGGER.warning(
@@ -401,11 +526,31 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                     stop_id,
                     err,
                 )
-            return
+        else:
+            self._departure_boards[stop_id] = board
+            self._departure_boards_updated_at[stop_id] = now
+            self._departure_boards_retry_after.pop(stop_id, None)
+            _log_departure_board_summary(self.feed_name, stop_id, query_at, board)
+        finally:
+            _log_stage_duration(self.feed_name, "departure board", started)
+        await self._async_publish_generation(generation)
 
-        self._departure_boards[stop_id] = board
-        self._departure_boards_updated_at[stop_id] = now
-        self._departure_boards_retry_after.pop(stop_id, None)
+    async def async_shutdown(self) -> None:
+        """Cancel the optional sequence before the config entry unloads."""
+        self._stopped = True
+        self._refresh_generation += 1
+        await self._async_cancel_task(self._optional_refresh_task)
+        await self._async_cancel_task(self._initial_refresh_task)
+        await super().async_shutdown()
+
+    async def _async_cancel_task(self, task: asyncio.Task[Any] | None) -> None:
+        """Cancel and await one coordinator task during entry unload."""
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 def _decode_schedule_bundle(encoded: str) -> bytes:
@@ -419,3 +564,61 @@ def _encode_schedule_bundle(bundle: bytes, loaded_at: datetime) -> dict[str, str
         "bundle": base64.b64encode(bundle).decode("ascii"),
         "loaded_at": loaded_at.isoformat(),
     }
+
+
+def _is_auth_failure(err: Exception) -> bool:
+    """Return whether the provider rejected credentials or product access."""
+    return isinstance(err, TfNSWApiError) and err.status in {401, 403}
+
+
+def _log_stage_duration(feed_name: str, stage: str, started: float) -> None:
+    """Record the duration of one feed-owned refresh stage."""
+    _LOGGER.debug(
+        "TfNSW %s stage for %s took %.1f ms",
+        stage,
+        feed_name,
+        (perf_counter() - started) * 1000,
+    )
+
+
+def _departure_board_query_time(
+    stop_id: str,
+    now: datetime,
+    journeys: dict[str, Journey],
+    departures: dict[str, list[dict[str, Any]]],
+) -> datetime:
+    """Choose the next scheduled time for a selected origin's station board."""
+    query_times = [
+        scheduled
+        for journey_id, journey in journeys.items()
+        if journey.origin_stop_id == stop_id
+        for item in departures.get(journey_id, [])
+        if isinstance((value := item.get("scheduled")), str)
+        and (scheduled := dt_util.parse_datetime(value)) is not None
+        and scheduled >= now
+    ]
+    return min(query_times, default=now)
+
+
+def _log_departure_board_summary(
+    feed_name: str,
+    stop_id: str,
+    query_at: datetime,
+    board: list[BoardDeparture],
+) -> None:
+    """Log compact timing and line counts for one parsed station board."""
+    board_lines: dict[str, list[datetime]] = {}
+    for event in board:
+        board_lines.setdefault(event.line, []).append(event.scheduled)
+    board_summary = [
+        (f"{line} ({len(times)}; {min(times).isoformat()}..{max(times).isoformat()})")
+        for line, times in sorted(board_lines.items())
+    ]
+    _LOGGER.debug(
+        "Parsed %d live platform event(s) for %s origin stop %s at %s: %s",
+        len(board),
+        feed_name,
+        stop_id,
+        query_at.isoformat(),
+        board_summary,
+    )
