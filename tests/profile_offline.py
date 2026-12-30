@@ -9,6 +9,7 @@ import io
 import json
 import os
 import statistics
+import sys
 import time
 import tracemalloc
 import zipfile
@@ -23,6 +24,7 @@ from custom_components.transportnsw_timetables.gtfs import (
 from tests.helpers import block_schedule_bundle, scaling_schedule_bundle
 
 SELECTED_STOPS = {"O", "M", "D"}
+SELECTED_ENDPOINTS = {"ORIGIN", "DESTINATION"}
 SERVICE_NOW = datetime(2026, 12, 28, 9, 0, tzinfo=ZoneInfo("Australia/Sydney"))
 SCALE_JOURNEY = {"bus": Journey("bus", "O", "D", ("D",))}
 FOUR_JOURNEYS = {
@@ -124,9 +126,10 @@ def _profile_static() -> None:
             )
         )
 
-    _profile_selected_stop_time_validation()
+    _profile_loader_comparison()
     _profile_concurrent_parse_memory()
     _profile_repeated_stop_index_builds()
+    _profile_retained_stop_options()
 
     feature_bundle = scaling_schedule_bundle(100)
     feature_schedule = GtfsSchedule.from_zip(feature_bundle, SELECTED_STOPS)
@@ -176,7 +179,7 @@ def _profile_static() -> None:
 
 
 def _profile_selected_stop_time_validation() -> None:
-    """Measure parsing selected rows at scales useful for loader comparisons."""
+    """Measure an upper-bound case where every trip stop is selected."""
     for trip_count in (1000, 5000, 10000):
         bundle = scaling_schedule_bundle(
             trip_count, route_ids=("550",), repeated_origin=False
@@ -199,9 +202,10 @@ def _profile_selected_stop_time_validation() -> None:
         print(
             json.dumps(
                 {
-                    "scenario": "selected-stop-time-validation",
+                    "scenario": "upper-bound-selected-stop-time-validation",
                     "trips_per_route": trip_count,
                     "selected_stops": len(SELECTED_STOPS),
+                    "stop_times_per_trip": 3,
                     "parse_median_ms": round(parse_ms, 3),
                     "query_median_ms": round(query_ms, 3),
                     "returned_departures": sum(map(len, departures.values())),
@@ -216,6 +220,175 @@ def _profile_selected_stop_time_validation() -> None:
                 sort_keys=True,
             )
         )
+
+
+def _profile_representative_stop_time_validation() -> None:
+    """Measure endpoint selection with four unselected intermediate stops."""
+    for trip_count in (1000, 5000, 10000):
+        bundle = _representative_route_bundle(trip_count)
+
+        def parse() -> GtfsSchedule:
+            return GtfsSchedule.from_zip(bundle, SELECTED_ENDPOINTS)
+
+        schedule = parse()
+        journey = {"route": Journey("route", "ORIGIN", "DESTINATION")}
+        parse_ms = _measure(parse, repetitions=7)
+        query_ms = _measure(
+            lambda: schedule.journeys(SERVICE_NOW, {}, journey), repetitions=5
+        )
+        departures = schedule.journeys(SERVICE_NOW, {}, journey)
+        tracemalloc.start()
+        measured_schedule = parse()
+        retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        print(
+            json.dumps(
+                {
+                    "scenario": "representative-stop-time-validation",
+                    "trips_per_route": trip_count,
+                    "selected_stops": len(SELECTED_ENDPOINTS),
+                    "unselected_intermediate_stops": 4,
+                    "stop_times_per_trip": 6,
+                    "parse_median_ms": round(parse_ms, 3),
+                    "query_median_ms": round(query_ms, 3),
+                    "returned_departures": sum(map(len, departures.values())),
+                    "retained_tracemalloc_bytes": retained_bytes,
+                    "peak_tracemalloc_bytes": peak_bytes,
+                    "schedule_sha256": hashlib.sha256(
+                        repr(measured_schedule).encode()
+                    ).hexdigest(),
+                    "matches_warm_schedule": measured_schedule == schedule,
+                    "http_requests": 0,
+                },
+                sort_keys=True,
+            )
+        )
+
+
+def _representative_route_bundle(trip_count: int) -> bytes:
+    """Build a bus route with endpoint platforms and unselected intermediate stops."""
+    stops = [
+        _stop_row("ORIGIN", "Origin Station", location_type="1"),
+        _stop_row(
+            "ORIGIN_PLATFORM",
+            "Origin Station, Platform 1",
+            parent_station="ORIGIN",
+        ),
+        *(
+            _stop_row(f"MID_{index}", f"Intermediate Stop {index + 1}")
+            for index in range(4)
+        ),
+        _stop_row("DESTINATION", "Destination Station", location_type="1"),
+        _stop_row(
+            "DESTINATION_PLATFORM",
+            "Destination Station, Stand A1",
+            parent_station="DESTINATION",
+        ),
+    ]
+    tables: dict[str, list[dict[str, str]]] = {
+        "agency.txt": [
+            {
+                "agency_id": "TfNSW",
+                "agency_name": "Transport for NSW",
+                "agency_url": "https://transportnsw.info/",
+                "agency_timezone": "Australia/Sydney",
+            }
+        ],
+        "stops.txt": stops,
+        "routes.txt": [
+            {
+                "route_id": "550",
+                "route_short_name": "550",
+                "route_long_name": "Origin Station to Destination Station",
+                "route_type": "700",
+                "route_color": "",
+            }
+        ],
+        "trips.txt": [],
+        "stop_times.txt": [],
+        "calendar.txt": [
+            {
+                "service_id": "WEEK",
+                "monday": "1",
+                "tuesday": "1",
+                "wednesday": "1",
+                "thursday": "1",
+                "friday": "1",
+                "saturday": "1",
+                "sunday": "1",
+                "start_date": "20261201",
+                "end_date": "20270131",
+            }
+        ],
+    }
+    for index in range(trip_count):
+        trip_id = f"550_{index:05d}"
+        start_minutes = 5 * 60 + index
+        tables["trips.txt"].append(
+            {
+                "route_id": "550",
+                "service_id": "WEEK",
+                "trip_id": trip_id,
+                "trip_headsign": "Destination Station",
+            }
+        )
+        stop_events = [
+            ("ORIGIN_PLATFORM", start_minutes),
+            *(
+                (f"MID_{stop_index}", start_minutes + 3 * (stop_index + 1))
+                for stop_index in range(4)
+            ),
+            ("DESTINATION_PLATFORM", start_minutes + 20),
+        ]
+        for sequence, (stop_id, minutes) in enumerate(stop_events, start=1):
+            timestamp = _gtfs_time(minutes)
+            tables["stop_times.txt"].append(
+                {
+                    "trip_id": trip_id,
+                    "arrival_time": timestamp,
+                    "departure_time": timestamp,
+                    "stop_id": stop_id,
+                    "stop_sequence": str(sequence),
+                }
+            )
+    return _tables_bundle(tables)
+
+
+def _stop_row(
+    stop_id: str,
+    name: str,
+    *,
+    parent_station: str = "",
+    location_type: str = "0",
+) -> dict[str, str]:
+    """Return one stop-table row for the representative profile fixture."""
+    return {
+        "stop_id": stop_id,
+        "stop_name": name,
+        "stop_code": "",
+        "platform_code": "",
+        "parent_station": parent_station,
+        "location_type": location_type,
+    }
+
+
+def _gtfs_time(minutes: int) -> str:
+    """Format minutes from the service-day start as a GTFS time string."""
+    hour, minute = divmod(minutes, 60)
+    return f"{hour:02d}:{minute:02d}:00"
+
+
+def _tables_bundle(tables: dict[str, list[dict[str, str]]]) -> bytes:
+    """Write deterministic CSV tables to a compressed synthetic GTFS archive."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename, rows in tables.items():
+            table = io.StringIO(newline="")
+            writer = csv.DictWriter(table, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+            archive.writestr(f"feed/{filename}", table.getvalue())
+    return output.getvalue()
 
 
 def _profile_concurrent_parse_memory() -> None:
@@ -266,6 +439,63 @@ def _profile_repeated_stop_index_builds() -> None:
         )
 
 
+def _profile_retained_stop_options() -> None:
+    """Measure schedule memory when a feed has 10,000 extra selectable stops."""
+    base_bundle = scaling_schedule_bundle(
+        100, route_ids=("550",), repeated_origin=False
+    )
+    bundle = _add_selectable_stops(base_bundle, 10_000)
+    tracemalloc.start()
+    schedule = GtfsSchedule.from_zip(bundle, SELECTED_STOPS)
+    retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    print(
+        json.dumps(
+            {
+                "scenario": "retained-stop-options",
+                "added_selectable_stops": 10_000,
+                "retained_stop_options": len(schedule.stop_options),
+                "retained_tracemalloc_bytes": retained_bytes,
+                "peak_tracemalloc_bytes": peak_bytes,
+                "http_requests": 0,
+            },
+            sort_keys=True,
+        )
+    )
+
+
+def _add_selectable_stops(bundle: bytes, stop_count: int) -> bytes:
+    """Add unreferenced stand rows to a valid synthetic schedule archive."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target:
+            for member in source.infolist():
+                content = source.read(member.filename)
+                if member.filename.endswith("stops.txt"):
+                    text = content.decode("utf-8")
+                    reader = csv.DictReader(io.StringIO(text))
+                    fieldnames = list(reader.fieldnames or ())
+                    rows = list(reader)
+                    rows.extend(
+                        {
+                            "stop_id": f"EXTRA_{index:05d}",
+                            "stop_name": f"Example {index // 2}, Stand {index % 2}",
+                            "stop_code": "",
+                            "platform_code": "",
+                            "parent_station": "",
+                            "location_type": "0",
+                        }
+                        for index in range(stop_count)
+                    )
+                    table = io.StringIO(newline="")
+                    writer = csv.DictWriter(table, fieldnames=fieldnames)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    content = table.getvalue().encode("utf-8")
+                target.writestr(member, content)
+    return output.getvalue()
+
+
 def _stop_index_bundle(stop_count: int) -> bytes:
     """Build an offline ZIP containing selectable stand rows."""
     table = io.StringIO(newline="")
@@ -299,11 +529,20 @@ def _stop_index_bundle(stop_count: int) -> bytes:
 
 def main() -> int:
     """Run synthetic static profiles and the isolated HA lifecycle profile."""
+    if sys.argv[1:] == ["--loader-comparison"]:
+        _profile_loader_comparison()
+        return 0
     _profile_static()
     os.environ["HA_TIMETABLE_PROFILE"] = "1"
     import pytest
 
     return pytest.main(["-q", "-s", "tests/test_profile_runtime.py"])
+
+
+def _profile_loader_comparison() -> None:
+    """Run only deterministic parser comparisons for paired baseline runs."""
+    _profile_selected_stop_time_validation()
+    _profile_representative_stop_time_validation()
 
 
 if __name__ == "__main__":

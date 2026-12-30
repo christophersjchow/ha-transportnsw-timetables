@@ -7,8 +7,10 @@ import json
 import os
 import time
 from datetime import timedelta
+from types import MappingProxyType
 
 import pytest
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from pytest_homeassistant.common import MockConfigEntry
@@ -21,6 +23,7 @@ from custom_components.transportnsw_timetables.const import (
     CONF_FEED_ID,
     CONF_ORIGIN_STOP_ID,
     DOMAIN,
+    SCHEDULE_REFRESH_INTERVAL,
     SUBENTRY_TYPE_JOURNEY,
 )
 from custom_components.transportnsw_timetables.gtfs import GtfsSchedule, Journey
@@ -142,6 +145,21 @@ def _counts(recorder: ScriptedFeedRecorder) -> dict[str, int]:
     }
 
 
+def _assert_request_delta(
+    recorder: ScriptedFeedRecorder,
+    before: dict[str, int],
+    expected: dict[str, int],
+) -> None:
+    """Assert the exact scripted provider calls made by one profile scenario."""
+    current = _counts(recorder)
+    actual = {
+        key: current[key] - before[key]
+        for key in current
+        if current[key] != before[key]
+    }
+    assert actual == expected
+
+
 async def _measure_setup(
     hass: HomeAssistant, entry: MockConfigEntry
 ) -> dict[str, float]:
@@ -245,6 +263,45 @@ async def _measure_reload(
     }
 
 
+async def _measure_steady_refresh(entry: MockConfigEntry) -> dict[str, float]:
+    """Measure a coordinator refresh while all schedule caches are fresh."""
+    started = time.perf_counter()
+    await asyncio.gather(
+        *(
+            coordinator.async_refresh()
+            for coordinator in entry.runtime_data.coordinators.values()
+        )
+    )
+    await _await_entry_tasks(entry)
+    return {"duration_ms": (time.perf_counter() - started) * 1000}
+
+
+async def _measure_add_journey(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> dict[str, float]:
+    """Measure adding one bus journey through Home Assistant's subentry API."""
+    data = _journey(
+        "bus-additional",
+        "buses",
+        "211847",
+        "PAR_A2",
+        ["PAR", "PAR_A1", "PAR_A2"],
+    )["data"]
+    assert isinstance(data, dict)
+    subentry = ConfigSubentry(
+        data=MappingProxyType(data),
+        subentry_id="bus-additional",
+        subentry_type=SUBENTRY_TYPE_JOURNEY,
+        title="bus-additional",
+        unique_id="buses:211847:PAR_A2",
+    )
+    started = time.perf_counter()
+    assert hass.config_entries.async_add_subentry(entry, subentry)
+    await asyncio.wait_for(hass.async_block_till_done(), timeout=10)
+    await _await_entry_tasks(entry)
+    return {"duration_ms": (time.perf_counter() - started) * 1000}
+
+
 async def test_profile_cold_fresh_stale_and_reload(
     hass: HomeAssistant, monkeypatch
 ) -> None:
@@ -338,6 +395,39 @@ async def test_profile_cold_fresh_stale_and_reload(
         report("fresh-cache", fresh, before)
         assert recorder.count("schedule") == 3
 
+        before = _counts(recorder)
+        steady = await _measure_steady_refresh(entry)
+        report("steady-state", steady, before)
+        assert recorder.count("schedule") == 3
+        _assert_request_delta(
+            recorder,
+            before,
+            {
+                f"{feed_id}:{endpoint}": 1
+                for feed_id in ("sydneytrains", "metro", "buses")
+                for endpoint in ("trip_updates", "vehicle_positions")
+            },
+        )
+
+        before = _counts(recorder)
+        add_journey = await _measure_add_journey(hass, entry)
+        report("add-journey", add_journey, before)
+        assert recorder.count("schedule") == 3
+        assert len(entry.subentries) == 5
+        _assert_request_delta(
+            recorder,
+            before,
+            {
+                **{
+                    f"{feed_id}:{endpoint}": 1
+                    for feed_id in ("sydneytrains", "metro", "buses")
+                    for endpoint in ("trip_updates", "vehicle_positions")
+                },
+                "sydneytrains:departure_board": 1,
+                "metro:departure_board": 1,
+            },
+        )
+
         assert await hass.config_entries.async_unload(entry.entry_id)
         for feed_id in ("sydneytrains", "metro", "buses"):
             store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_{feed_id}_schedule")
@@ -346,16 +436,60 @@ async def test_profile_cold_fresh_stale_and_reload(
             cache["loaded_at"] = (now_sydney() - timedelta(days=2)).isoformat()
             await store.async_save(cache)
         before = _counts(recorder)
-        stale = await _measure_setup(hass, entry)
-        report("stale-cache", stale, before)
+        stale_cache = await _measure_setup(hass, entry)
+        report("stale-cache", stale_cache, before)
         assert recorder.count("schedule") == 6
+        _assert_request_delta(
+            recorder,
+            before,
+            {
+                **{
+                    f"{feed_id}:{endpoint}": 1
+                    for feed_id in ("sydneytrains", "metro", "buses")
+                    for endpoint in ("schedule", "trip_updates", "vehicle_positions")
+                },
+                "sydneytrains:departure_board": 1,
+                "metro:departure_board": 1,
+            },
+        )
+
+        before = _counts(recorder)
+        for coordinator in entry.runtime_data.coordinators.values():
+            coordinator._schedule_loaded_at = (
+                now_sydney() - SCHEDULE_REFRESH_INTERVAL - timedelta(seconds=1)
+            )
+        daily_refresh = await _measure_steady_refresh(entry)
+        report("daily-refresh", daily_refresh, before)
+        assert recorder.count("schedule") == 9
+        _assert_request_delta(
+            recorder,
+            before,
+            {
+                f"{feed_id}:{endpoint}": 1
+                for feed_id in ("sydneytrains", "metro", "buses")
+                for endpoint in ("schedule", "trip_updates", "vehicle_positions")
+            },
+        )
 
         before = _counts(recorder)
         reload_metrics = await _measure_reload(hass, entry)
         report("reload", reload_metrics, before)
-        assert recorder.count("schedule") == 6
+        assert recorder.count("schedule") == 9
+        _assert_request_delta(
+            recorder,
+            before,
+            {
+                **{
+                    f"{feed_id}:{endpoint}": 1
+                    for feed_id in ("sydneytrains", "metro", "buses")
+                    for endpoint in ("trip_updates", "vehicle_positions")
+                },
+                "sydneytrains:departure_board": 1,
+                "metro:departure_board": 1,
+            },
+        )
 
-    assert len(_states(hass)) == 4
+    assert len(_states(hass)) == 5
     assert _has_usable_departures(hass)
     assert _has_platform_enrichment(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
