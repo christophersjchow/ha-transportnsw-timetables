@@ -5,7 +5,7 @@
 [![HACS](https://img.shields.io/badge/HACS-Custom%20integration-41BDF5.svg)](https://www.hacs.xyz/)
 [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/christophersjchow)
 
-A Home Assistant integration for upcoming public transport trips in New South Wales. Add a TfNSW API key, choose an origin and destination, and show the resulting departures in the [Departures card](https://github.com/christophersjchow/departures-card).
+A Home Assistant integration for upcoming public transport trips in New South Wales. Add a TfNSW API key, choose an origin and destination, and show the resulting departures in the [Departures card](https://github.com/jesmak/departures-card).
 
 Journeys show direct services only; they do not plan transfers. A destination can include multiple stops, so services arriving at different stands or platforms can appear together.
 
@@ -38,7 +38,7 @@ Stop search matches names, stop codes, and GTFS IDs. The integration checks that
 
 ## Sensors
 
-Each journey creates a timestamp sensor containing upcoming direct trips in the shared [Departures format](https://github.com/christophersjchow/departures-card/blob/main/docs/departures-format.md). Trip details can include scheduled and estimated times, platform, delay, cancellation, and occupancy when TfNSW provides them. See [data and integration details](docs/integration-details.md) for the sensor attributes and optional data sources.
+Each journey creates a timestamp sensor containing upcoming direct trips in the shared [Departures format](https://github.com/jesmak/departures-card/blob/main/docs/departures-format.md). Trip details can include scheduled and estimated times, platform, delay, cancellation, and occupancy when TfNSW provides them. See [data and integration details](docs/integration-details.md) for the sensor attributes and optional data sources.
 
 ### Upgrading from the station-board version
 
