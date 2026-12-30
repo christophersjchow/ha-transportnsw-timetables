@@ -27,6 +27,16 @@
           "feed_id": "Choose a feed to check that the key can access TfNSW timetable data."
         }
       },
+      "reauth_confirm": {
+        "title": "Reauthorize Transport NSW",
+        "description": "Enter an API key with timetable access for {feed}. If TfNSW returned HTTP 403, enable the timetable product for this network in TfNSW Open Data before continuing.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "The replacement key is checked against {feed} before Home Assistant updates this account."
+        }
+      },
       "origin_search": {
         "title": "Search for where you board",
         "description": "Find the station or stop where you get on. It can be partway along a service that started elsewhere.",
@@ -288,6 +298,7 @@
       },
       "error": {
         "invalid_auth": "TfNSW rejected this API key.",
+        "product_access": "This API key does not have access to the selected TfNSW timetable product. Enable the product for this network in TfNSW Open Data, then try again.",
         "cannot_connect": "Could not connect to the selected TfNSW feed.",
         "invalid_feed": "The timetable feed was empty or invalid.",
         "no_stops_match": "No stops matched that search.",

@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import TfNSWApiError, TfNSWClient
 from .const import (
+    CONF_FEED_ID,
     DEFAULT_SCAN_INTERVAL,
     DEPARTURE_BOARD_REFRESH_INTERVAL,
     DEPARTURE_BOARD_RETRY_INTERVAL,
@@ -255,6 +256,7 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                     retry_after=SCHEDULE_RETRY_INTERVAL.total_seconds(),
                 ) from err
             if _is_auth_failure(err):
+                self._start_reauth()
                 _LOGGER.error(
                     "TfNSW timetable authentication failed for %s; using the "
                     "cached schedule while waiting for credentials to be fixed",
@@ -420,13 +422,31 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
         """Check that a result still belongs to the active timetable revision."""
         return generation == self._schedule_generation and not self._stopped
 
+    def _start_reauth(self) -> None:
+        """Prompt the account flow to replace credentials rejected by TfNSW."""
+        if self.config_entry is not None:
+            self.config_entry.async_start_reauth_if_available(
+                self.hass,
+                data={CONF_FEED_ID: self.feed_id},
+            )
+
     def _log_optional_failure(self, endpoint: str, err: Exception) -> None:
         """Log an optional endpoint failure without hiding scheduled departures."""
         if _is_auth_failure(err):
             status = err.status if isinstance(err, TfNSWApiError) else "unknown"
+            if status == 403:
+                _LOGGER.warning(
+                    "TfNSW denied %s access for %s (HTTP 403); check the API "
+                    "products enabled for this key. Scheduled departures will "
+                    "remain available without this live data.",
+                    endpoint,
+                    self.feed_name,
+                )
+                return
+            self._start_reauth()
             _LOGGER.warning(
-                "TfNSW %s are unavailable for %s (HTTP %s); scheduled departures "
-                "will remain available without this live data",
+                "TfNSW rejected authentication for %s on %s (HTTP %s); "
+                "scheduled departures will remain available without this live data",
                 endpoint,
                 self.feed_name,
                 status,
@@ -513,12 +533,21 @@ class TransportNSWCoordinator(DataUpdateCoordinator[dict[str, list[dict[str, Any
                 now + DEPARTURE_BOARD_RETRY_INTERVAL
             )
             if _is_auth_failure(err):
-                _LOGGER.warning(
-                    "TfNSW departure-board data is unavailable for %s (HTTP %s); "
-                    "departures continue without live platform data",
-                    self.feed_name,
-                    err.status if isinstance(err, TfNSWApiError) else "unknown",
-                )
+                if isinstance(err, TfNSWApiError) and err.status == 403:
+                    _LOGGER.warning(
+                        "TfNSW denied station-board access for %s (HTTP 403); "
+                        "check that the Trip Planner Departure API product is "
+                        "enabled for this key. Departures continue without live "
+                        "platform data.",
+                        self.feed_name,
+                    )
+                else:
+                    self._start_reauth()
+                    _LOGGER.warning(
+                        "TfNSW rejected authentication for station-board data "
+                        "for %s; departures continue without live platform data",
+                        self.feed_name,
+                    )
             else:
                 _LOGGER.warning(
                     "Could not refresh the TfNSW departure board for %s at origin "

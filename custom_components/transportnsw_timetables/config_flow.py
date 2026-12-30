@@ -8,7 +8,7 @@ import logging
 import os
 import time
 import zipfile
-from typing import Any
+from typing import Any, Mapping
 
 import voluptuous as vol
 from homeassistant import config_entries
@@ -152,7 +152,9 @@ class _JourneyFlowMixin:
         if clear_query:
             self._destination_query = ""
 
-    async def _async_prepare_feed(self, api_key: str, feed_id: str) -> str | None:
+    async def _async_prepare_feed(
+        self, api_key: str, feed_id: str, *, force_refresh: bool = False
+    ) -> str | None:
         """Download a feed and prepare searchable stations."""
         api_key = api_key.strip()
         if not api_key:
@@ -177,16 +179,24 @@ class _JourneyFlowMixin:
                     raise ValueError("The timetable archive has no selectable stops")
                 return stops
 
-            acquired = await schedule_acquisition.async_acquire(client, parse_stops)
-            bundle = acquired.bundle
-            stops = acquired.value
+            if force_refresh:
+                bundle = await client.async_get_schedule()
+                stops = await parse_stops(bundle)
+            else:
+                acquired = await schedule_acquisition.async_acquire(client, parse_stops)
+                bundle = acquired.bundle
+                stops = acquired.value
         except TfNSWApiError as err:
             _LOGGER.debug(
                 "TfNSW feed %s connection check failed (HTTP %s)",
                 feed_id,
                 err.status,
             )
-            return "invalid_auth" if err.status in (401, 403) else "cannot_connect"
+            if err.status == 401:
+                return "invalid_auth"
+            if err.status == 403:
+                return "product_access"
+            return "cannot_connect"
         except (OSError, ValueError, zipfile.BadZipFile) as err:
             _LOGGER.debug(
                 "Could not read the TfNSW schedule for feed %s: %s", feed_id, err
@@ -709,6 +719,7 @@ class TransportNSWConfigFlow(
     def __init__(self) -> None:
         """Initialize the config flow."""
         self._init_journey_flow()
+        self._reauth_feed_id: str | None = None
 
     @classmethod
     @callback
@@ -778,6 +789,55 @@ class TransportNSWConfigFlow(
                 }
             ),
             errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> config_entries.ConfigFlowResult:
+        """Start reauthentication for the feed that rejected the API key."""
+        entry = self._get_reauth_entry()
+        feed_id = entry_data.get(CONF_FEED_ID)
+        configured_feeds = {
+            subentry.data.get(CONF_FEED_ID)
+            for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY)
+        }
+        if not isinstance(feed_id, str) or feed_id not in FEEDS:
+            feed_id = next(
+                iter(
+                    sorted(
+                        candidate
+                        for candidate in configured_feeds
+                        if candidate in FEEDS
+                    )
+                ),
+                next(iter(FEEDS)),
+            )
+        self._reauth_feed_id = feed_id
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Validate and save a replacement TfNSW API key."""
+        entry = self._get_reauth_entry()
+        feed_id = self._reauth_feed_id or next(iter(FEEDS))
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api_key = user_input[CONF_API_KEY].strip()
+            error = await self._async_prepare_feed(api_key, feed_id, force_refresh=True)
+            if error:
+                errors["base"] = error
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=hashlib.sha256(api_key.encode()).hexdigest(),
+                    data_updates={CONF_API_KEY: api_key},
+                )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_API_KEY): _api_key_selector()}),
+            errors=errors,
+            description_placeholders={"feed": FEEDS[feed_id].name},
         )
 
     async def _async_finish_journey(self, destination: DestinationStopGroup) -> Any:
