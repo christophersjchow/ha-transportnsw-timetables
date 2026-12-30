@@ -236,6 +236,45 @@ async def test_handoff_ttl_expires_at_boundary(hass) -> None:
     assert client.calls == 2
 
 
+async def test_old_expiry_callback_preserves_replacement_timer(hass) -> None:
+    """A queued stale timer cannot drop a newer archive or its cancel handle."""
+    clock = [10.0]
+    service = ScheduleAcquisition(
+        hass,
+        monotonic=lambda: clock[0],
+        handoff_ttl=timedelta(seconds=30),
+    )
+    client = _Client(("https://provider", "key-hash", "metro"), b"old")
+    scope = client.schedule_scope
+    await service.async_acquire(client, _identity)
+    old_archive = service._archives[scope]
+    old_expiry = service._expiry_callbacks[scope]
+
+    # Renew the timer without replacing the archive. A queued old timer for the
+    # same archive must not remove the replacement timer or expire the archive.
+    service._schedule_expiry(scope, old_archive)
+    renewed_expiry = service._expiry_callbacks[scope]
+    service._expire_archive(scope, old_archive, old_expiry.token)
+
+    assert service._archives[scope] is old_archive
+    assert service._expiry_callbacks[scope] is renewed_expiry
+
+    clock[0] = 40.0
+    client.payload = b"new"
+    await service.async_acquire(client, _identity)
+    current_archive = service._archives[scope]
+    current_expiry = service._expiry_callbacks[scope]
+    assert current_archive is not old_archive
+
+    # Model an expiry callback that was already queued when its timer was
+    # canceled during replacement.
+    service._expire_archive(scope, old_archive, old_expiry.token)
+
+    assert service._archives[scope] is current_archive
+    assert service._expiry_callbacks[scope] is current_expiry
+    assert service._expiry_callbacks[scope].archive is current_archive
+
+
 async def test_provider_credential_and_feed_scope_isolation(hass) -> None:
     """Only equal provider, credential and feed scopes share archive bytes."""
     service = ScheduleAcquisition(hass)
