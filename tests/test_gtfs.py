@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 from datetime import date, timedelta
 from dataclasses import replace
 import io
@@ -44,6 +45,83 @@ from custom_components.transportnsw_timetables.tfnsw_realtime import (
 )
 from custom_components.transportnsw_timetables import tfnsw_realtime
 from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
+
+
+def _bundle_with_untimed_t9_intermediate(
+    bundle: bytes,
+    *,
+    untimed_origin: bool = False,
+    timepoint: str | None = None,
+) -> bytes:
+    """Insert a valid blank-time intermediate stop into the T9 trip."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bundle)) as source:
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target:
+            for member in source.infolist():
+                content = source.read(member.filename)
+                if member.filename.endswith("stops.txt"):
+                    text = io.StringIO(content.decode("utf-8-sig"), newline="")
+                    reader = csv.DictReader(text)
+                    rows = list(reader)
+                    rows.append(
+                        {
+                            "stop_id": "MID",
+                            "stop_name": "Untimed intermediate stop",
+                            "stop_code": "",
+                            "platform_code": "",
+                            "parent_station": "",
+                            "location_type": "0",
+                        }
+                    )
+                    rewritten = io.StringIO(newline="")
+                    writer = csv.DictWriter(rewritten, fieldnames=reader.fieldnames)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    content = rewritten.getvalue().encode()
+                elif member.filename.endswith("stop_times.txt"):
+                    text = io.StringIO(content.decode("utf-8-sig"), newline="")
+                    reader = csv.DictReader(text)
+                    fieldnames = list(reader.fieldnames or [])
+                    if timepoint is not None and "timepoint" not in fieldnames:
+                        fieldnames.append("timepoint")
+                    rows: list[dict[str, str]] = []
+                    for row in reader:
+                        if timepoint is not None:
+                            row["timepoint"] = "1"
+                        if row["trip_id"] == "TRIP_T9":
+                            if row["stop_id"] == "EPP1":
+                                row["stop_sequence"] = "1"
+                                if untimed_origin:
+                                    row["arrival_time"] = ""
+                                    row["departure_time"] = ""
+                                    if timepoint is not None:
+                                        row["timepoint"] = timepoint
+                                rows.append(row)
+                                rows.append(
+                                    {
+                                        "trip_id": "TRIP_T9",
+                                        "stop_id": "MID",
+                                        "arrival_time": "",
+                                        "departure_time": "",
+                                        "stop_sequence": "2",
+                                        **(
+                                            {"timepoint": timepoint}
+                                            if timepoint is not None
+                                            else {}
+                                        ),
+                                    }
+                                )
+                                continue
+                            if row["stop_id"] == "PAR":
+                                row["stop_sequence"] = "3"
+                        rows.append(row)
+                    rewritten = io.StringIO(newline="")
+                    writer = csv.DictWriter(rewritten, fieldnames=fieldnames)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    content = rewritten.getvalue().encode()
+                target.writestr(member.filename, content)
+    return output.getvalue()
 
 
 def test_realtime_schema_isolated_from_other_integration_modules() -> None:
@@ -225,6 +303,53 @@ def test_from_zip_reads_only_selected_station_and_child_platforms() -> None:
     assert schedule.stops["EPP"].name == "Epping Station"
     assert len(schedule.stop_times["EPP"]) == 5
     assert [stop.stop_id for stop in schedule.stop_options] == ["EPP", "HBR", "PAR"]
+
+
+@pytest.mark.parametrize("timepoint", [None, "0"])
+def test_untimed_intermediate_stop_keeps_origin_to_destination_trip(
+    timepoint: str | None,
+) -> None:
+    """A GTFS non-timepoint between timed stops does not invalidate a trip."""
+    schedule = GtfsSchedule.from_zip(
+        _bundle_with_untimed_t9_intermediate(schedule_bundle(), timepoint=timepoint),
+        {"EPP", "PAR"},
+    )
+
+    intermediate = next(
+        stop_time
+        for stop_time in schedule.trip_stop_times["TRIP_T9"]
+        if stop_time.stop_id == "MID"
+    )
+    trips = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
+
+    assert intermediate.arrival_time == intermediate.departure_time == ""
+    assert any(item["line"] == "T9" for item in trips)
+
+
+def test_untimed_selected_origin_is_not_emitted_as_a_departure() -> None:
+    """An untimed intermediate boarding stop cannot become a departure row."""
+    schedule = GtfsSchedule.from_zip(
+        _bundle_with_untimed_t9_intermediate(schedule_bundle(), untimed_origin=True),
+        {"EPP", "PAR"},
+    )
+
+    trips = schedule.journeys(
+        now_sydney(), {}, {"commute": Journey("commute", "EPP", "PAR")}
+    )["commute"]
+
+    assert not any(item["line"] == "T9" for item in trips)
+
+
+def test_exact_timepoint_without_times_is_rejected() -> None:
+    """An explicitly exact stop cannot omit its required times."""
+    bundle = _bundle_with_untimed_t9_intermediate(
+        schedule_bundle(), untimed_origin=True, timepoint="1"
+    )
+
+    with pytest.raises(GtfsArchiveError, match="timepoint.*required times"):
+        GtfsSchedule.from_zip(bundle, {"EPP", "PAR"})
 
 
 def test_from_zip_rejects_empty_or_unknown_stop_selection() -> None:

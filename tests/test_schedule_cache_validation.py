@@ -235,6 +235,34 @@ async def test_store_write_failure_does_not_discard_fresh_schedule(
     client.async_get_schedule.assert_awaited_once()
 
 
+async def test_store_retry_does_not_replace_fresh_schedule_after_write_failure(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, freezer
+) -> None:
+    """A later Store read cannot restore old bytes over a successful download."""
+    freezer.move_to(now_sydney())
+    stores = _patch_store(monkeypatch)
+    client = _client()
+    coordinator = _coordinator(hass, client)
+    store = stores[coordinator._store.key]
+    store.data = _cache(
+        _without_stop(schedule_bundle(), "PAR"),
+        (now_sydney() - timedelta(hours=25)).isoformat(),
+    )
+    store.load_error = OSError("storage temporarily unavailable")
+    store.save_error = OSError("storage still unavailable")
+
+    await coordinator._async_update_data()
+    assert coordinator.schedule is not None
+    assert coordinator.schedule.missing_stop_ids == set()
+
+    store.load_error = None
+    await coordinator._async_load_cached_schedule()
+
+    assert coordinator.schedule is not None
+    assert coordinator.schedule.missing_stop_ids == set()
+    assert coordinator._cache_loaded is True
+
+
 async def test_malformed_cold_schedule_uses_controlled_retry(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, freezer
 ) -> None:

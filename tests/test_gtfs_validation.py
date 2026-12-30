@@ -164,6 +164,24 @@ def test_from_zip_rejects_stop_times_table_without_rows() -> None:
         GtfsSchedule.from_zip(bundle, {"EPP"})
 
 
+@pytest.mark.parametrize("endpoint_stop_id", ["HBR", "PAR"])
+def test_from_zip_rejects_blank_times_at_trip_endpoints(
+    endpoint_stop_id: str,
+) -> None:
+    """TfNSW requires arrival and departure times at each trip endpoint."""
+
+    def clear_endpoint_times(rows: list[dict[str, str]]) -> None:
+        for row in rows:
+            if row["trip_id"] == "TRIP_T9" and row["stop_id"] == endpoint_stop_id:
+                row["arrival_time"] = ""
+                row["departure_time"] = ""
+
+    bundle = _replace_rows(schedule_bundle(), "stop_times.txt", clear_endpoint_times)
+
+    with pytest.raises(GtfsArchiveError, match="endpoint times"):
+        GtfsSchedule.from_zip(bundle, {"EPP", "PAR"})
+
+
 def test_from_zip_rejects_duplicate_required_table_names() -> None:
     """Nested archive paths do not make duplicate GTFS tables ambiguous."""
     original = _read_csv(schedule_bundle(), "stops.txt")
@@ -197,9 +215,9 @@ def test_from_zip_rejects_corrupt_compressed_table_stream() -> None:
         GtfsSchedule.from_zip(bytes(bundle), {"EPP"})
 
 
-@pytest.mark.parametrize("bad_time", ["", "25:60:00", "9:00", "bad"])
+@pytest.mark.parametrize("bad_time", ["25:60:00", "9:00", "bad"])
 def test_from_zip_rejects_invalid_selected_stop_times(bad_time: str) -> None:
-    """Selected stop times must contain a parseable GTFS time value."""
+    """Nonblank selected stop times must use the GTFS time format."""
 
     def update(rows: list[dict[str, str]]) -> None:
         row = next(
@@ -208,8 +226,6 @@ def test_from_zip_rejects_invalid_selected_stop_times(bad_time: str) -> None:
             if row["trip_id"] == "TRIP_T9" and row["stop_id"] == "EPP1"
         )
         row["departure_time"] = bad_time
-        if not bad_time:
-            row["arrival_time"] = bad_time
 
     bundle = _replace_rows(schedule_bundle(), "stop_times.txt", update)
     with pytest.raises(GtfsArchiveError, match="time"):

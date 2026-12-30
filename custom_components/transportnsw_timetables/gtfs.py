@@ -225,7 +225,7 @@ def _read_stops(
 
 
 def _validated_stop_time_values(row: Mapping[str, str | None]) -> tuple[int, str, str]:
-    """Validate the identifiers, sequence, and times used by a stop-time row."""
+    """Validate identifiers, sequence and any times present on a stop-time row."""
     trip_id = _cell(row, "trip_id")
     stop_id = _cell(row, "stop_id")
     sequence_value = _cell(row, "stop_sequence")
@@ -240,8 +240,10 @@ def _validated_stop_time_values(row: Mapping[str, str | None]) -> tuple[int, str
 
     arrival_time = _cell(row, "arrival_time")
     departure_time = _cell(row, "departure_time")
-    if not arrival_time and not departure_time:
-        raise GtfsArchiveError("The timetable archive has a stop time without a time")
+    if _cell(row, "timepoint") == "1" and (not arrival_time or not departure_time):
+        raise GtfsArchiveError(
+            "The timetable archive has a timepoint stop without required times"
+        )
     for value in (arrival_time, departure_time):
         if value and (
             not re.fullmatch(r"\d+:[0-5]\d:[0-5]\d", value)
@@ -603,6 +605,9 @@ class GtfsSchedule:
                 trip_stop_times: dict[str, list[StopTime]] = {
                     trip_id: [] for trip_id in relevant_trip_ids
                 }
+                trip_time_boundaries: dict[
+                    str, tuple[tuple[int, str, str], tuple[int, str, str]]
+                ] = {}
                 for row in _rows(
                     archive,
                     "stop_times.txt",
@@ -615,6 +620,16 @@ class GtfsSchedule:
                     sequence, arrival_time, departure_time = (
                         _validated_stop_time_values(row)
                     )
+                    boundary = (sequence, arrival_time, departure_time)
+                    current_boundaries = trip_time_boundaries.get(trip_id)
+                    if current_boundaries is None:
+                        trip_time_boundaries[trip_id] = (boundary, boundary)
+                    else:
+                        first, last = current_boundaries
+                        trip_time_boundaries[trip_id] = (
+                            boundary if sequence < first[0] else first,
+                            boundary if sequence > last[0] else last,
+                        )
                     source_stop_id = _cell(row, "stop_id")
                     source_stop = stop_lookup.get(source_stop_id)
                     station_id = stop_to_station.get(source_stop_id)
@@ -639,8 +654,18 @@ class GtfsSchedule:
                     if station_id in selected_stop_ids:
                         stop_times[station_id].append(stop_time)
 
-                for rows in trip_stop_times.values():
+                for trip_id, rows in trip_stop_times.items():
                     rows.sort(key=lambda item: item.sequence)
+                    # Track raw boundaries as retired selected-stop rows may
+                    # have been skipped from the journey sequence above.
+                    boundaries = trip_time_boundaries.get(trip_id)
+                    if boundaries is not None and any(
+                        not arrival_time or not departure_time
+                        for _, arrival_time, departure_time in boundaries
+                    ):
+                        raise GtfsArchiveError(
+                            "The timetable archive has a trip with missing required endpoint times"
+                        )
                 for rows in stop_times.values():
                     rows.sort(key=lambda item: item.sequence)
                 trips_by_block: dict[tuple[str, str], list[Trip]] = {}
