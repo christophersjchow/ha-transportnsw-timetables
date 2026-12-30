@@ -302,9 +302,7 @@ async def _measure_add_journey(
     return {"duration_ms": (time.perf_counter() - started) * 1000}
 
 
-async def test_profile_cold_fresh_stale_and_reload(
-    hass: HomeAssistant, monkeypatch
-) -> None:
+async def test_profile_runtime_lifecycle(hass: HomeAssistant, monkeypatch) -> None:
     """Print offline request and startup metrics across cache lifecycles."""
     monkeypatch.setattr("homeassistant.util.dt.now", lambda: now_sydney())
     recorder = ScriptedFeedRecorder()
