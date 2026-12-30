@@ -46,30 +46,51 @@ Run the paired comparison with the same Python 3.14 environment from the
 repository root. Copying the profile script into the baseline worktree keeps
 the fixture and measurement code identical; only the production loader differs.
 
-```sh
-git worktree add --detach /tmp/ha-timetables-i-profile-base 57b88ec
-cp tests/profile_offline.py /tmp/ha-timetables-i-profile-base/tests/profile_offline.py
-(cd /tmp/ha-timetables-i-profile-base && PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison)
+```bash
+set -euo pipefail
+
+profile_tmp="$(mktemp -d "${TMPDIR:-/tmp}/ha-timetables-i-profile.XXXXXX")"
+baseline_worktree="${profile_tmp}/baseline"
+cleanup() {
+  if [[ -e "${baseline_worktree}/.git" ]]; then
+    git worktree remove --force "${baseline_worktree}"
+  fi
+  rm -rf "${profile_tmp}"
+}
+trap cleanup EXIT
+
+git worktree add --detach "${baseline_worktree}" 57b88ec
+cp tests/profile_offline.py "${baseline_worktree}/tests/profile_offline.py"
+(
+  cd "${baseline_worktree}"
+  PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
+)
 PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
-(cd /tmp/ha-timetables-i-profile-base && PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison)
 PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
-(cd /tmp/ha-timetables-i-profile-base && PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison)
+(
+  cd "${baseline_worktree}"
+  PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
+)
+(
+  cd "${baseline_worktree}"
+  PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
+)
 PYTHONHASHSEED=0 PYTHONPATH=. python -m tests.profile_offline --loader-comparison
-git worktree remove --force /tmp/ha-timetables-i-profile-base
 ```
 
 Run the commands with the same Python 3.14 environment activated in both
 worktrees. The three pairs alternate baseline/current, current/baseline, then
-baseline/current. Copying the profile script into the baseline worktree keeps
-the fixture and measurement code identical; only the production loader
-differs. Each parse timing is the median of seven calls. The loader no longer
-validates selected stop-time values in the endpoint-discovery pass;
-`_load_stop_times` still validates every row of each referenced trip before
-the schedule is published. The original three-row fixture selected all three
-rows, so it is an upper-bound synthetic case rather than a representative
-route. The second fixture has six stop-time rows per trip: one origin platform,
-four unselected intermediate stops and one destination stand. It selects the
-origin and destination stations only.
+baseline/current. The trap removes only the worktree created under its unique
+temporary directory. Copying the profile script into that baseline keeps the
+fixture and measurement code identical; only the production loader differs.
+Each parse timing is the median of seven calls. The loader no longer validates
+selected stop-time values in the endpoint-discovery pass; `_load_stop_times`
+still validates every row of each referenced trip before the schedule is
+published. The original three-row fixture selected all three rows, so it is an
+upper-bound synthetic case rather than a representative route. The second
+fixture has six stop-time rows per trip: one origin platform, four unselected
+intermediate stops and one destination stand. It selects the origin and
+destination stations only.
 
 | Trips | Upper-bound baseline median (range) | Updated median (range) | Median paired saving (range) |
 | ---: | ---: | ---: | ---: |
