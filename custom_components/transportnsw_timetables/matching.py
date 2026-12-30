@@ -9,7 +9,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .gtfs import StopTime, Trip
+    from .gtfs_models import StopTime, Trip
 
 
 @dataclass(frozen=True)

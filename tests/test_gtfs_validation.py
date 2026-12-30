@@ -18,7 +18,7 @@ from custom_components.transportnsw_timetables.gtfs import (
     Journey,
     _route_mode,
 )
-from tests.helpers import now_sydney, schedule_bundle
+from tests.helpers import block_schedule_bundle, now_sydney, schedule_bundle
 
 
 def _read_csv(bundle: bytes, filename: str) -> tuple[list[str], list[dict[str, str]]]:
@@ -461,3 +461,152 @@ def test_from_zip_uses_feed_timezone_after_validation() -> None:
     """Schedule validation leaves the GTFS agency timezone intact."""
     schedule = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
     assert schedule.timezone == ZoneInfo("Australia/Sydney")
+
+
+def test_from_zip_rejects_duplicate_selected_trip_rows() -> None:
+    """The endpoint trip phase rejects ambiguous selected identifiers."""
+
+    def duplicate_first(rows: list[dict[str, str]]) -> None:
+        rows.append(rows[0].copy())
+
+    with pytest.raises(GtfsArchiveError, match="duplicate selected trip IDs"):
+        GtfsSchedule.from_zip(
+            _replace_rows(schedule_bundle(), "trips.txt", duplicate_first), {"EPP"}
+        )
+
+
+def test_from_zip_rejects_trips_table_without_rows() -> None:
+    """The selected endpoint phase requires at least one trip row."""
+    bundle = _rewrite(
+        schedule_bundle(), {"trips.txt": b"route_id,service_id,trip_id\n"}
+    )
+    with pytest.raises(GtfsArchiveError, match="no trip rows"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+def test_from_zip_rejects_incomplete_referenced_block_continuation() -> None:
+    """A referenced block trip must carry its route and service identifiers."""
+
+    def clear_continuation_route(rows: list[dict[str, str]]) -> None:
+        next(row for row in rows if row["trip_id"] == "TRIP_FROM_CENTRAL")[
+            "route_id"
+        ] = ""
+
+    bundle = _replace_rows(
+        block_schedule_bundle(), "trips.txt", clear_continuation_route
+    )
+    with pytest.raises(GtfsArchiveError, match="incomplete referenced trip"):
+        GtfsSchedule.from_zip(bundle, {"PAR"})
+
+
+def test_from_zip_rejects_duplicate_referenced_block_continuation() -> None:
+    """The block scan rejects duplicate continuation identifiers."""
+
+    def duplicate_continuation(rows: list[dict[str, str]]) -> None:
+        row = next(row for row in rows if row["trip_id"] == "TRIP_FROM_CENTRAL")
+        rows.append(row.copy())
+
+    bundle = _replace_rows(block_schedule_bundle(), "trips.txt", duplicate_continuation)
+    with pytest.raises(GtfsArchiveError, match="duplicate referenced trip IDs"):
+        GtfsSchedule.from_zip(bundle, {"PAR"})
+
+
+def test_from_zip_rejects_stop_time_for_unselected_missing_stop() -> None:
+    """Relevant trips cannot contain a row referencing an unknown stop."""
+
+    def replace_nonselected_stop(rows: list[dict[str, str]]) -> None:
+        next(row for row in rows if row["stop_id"] == "HBR")["stop_id"] = "UNKNOWN"
+
+    bundle = _replace_rows(
+        schedule_bundle(), "stop_times.txt", replace_nonselected_stop
+    )
+    with pytest.raises(GtfsArchiveError, match="stop time for a missing stop"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+def test_from_zip_rejects_routes_table_without_rows() -> None:
+    """The referenced route phase rejects a header-only table."""
+    bundle = _rewrite(schedule_bundle(), {"routes.txt": b"route_id,route_type\n"})
+    with pytest.raises(GtfsArchiveError, match="no route rows"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+def test_from_zip_rejects_duplicate_selected_route_rows() -> None:
+    """A route referenced by multiple trips must still occur only once."""
+
+    def duplicate_first(rows: list[dict[str, str]]) -> None:
+        rows.append(rows[0].copy())
+
+    with pytest.raises(GtfsArchiveError, match="duplicate selected route"):
+        GtfsSchedule.from_zip(
+            _replace_rows(schedule_bundle(), "routes.txt", duplicate_first), {"EPP"}
+        )
+
+
+def test_from_zip_rejects_calendar_tables_without_rows() -> None:
+    """At least one supported calendar table must provide a data row."""
+    bundle = _rewrite(
+        schedule_bundle(),
+        {
+            "calendar.txt": (
+                b"service_id,monday,tuesday,wednesday,thursday,friday,saturday,"
+                b"sunday,start_date,end_date\n"
+            ),
+            "calendar_dates.txt": b"service_id,date,exception_type\n",
+        },
+    )
+    with pytest.raises(GtfsArchiveError, match="no usable calendar rows"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+def test_from_zip_rejects_trips_without_calendar_definition() -> None:
+    """Calendar rows for unrelated services do not validate selected trips."""
+    bundle = _rewrite(
+        schedule_bundle(),
+        {
+            "calendar.txt": (
+                b"service_id,monday,tuesday,wednesday,thursday,friday,saturday,"
+                b"sunday,start_date,end_date\n"
+                b"OTHER,1,1,1,1,1,1,1,20261201,20270131\n"
+            ),
+            "calendar_dates.txt": b"service_id,date,exception_type\n",
+        },
+    )
+    with pytest.raises(GtfsArchiveError, match="trips without a calendar definition"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+def test_from_zip_rejects_duplicate_calendar_service_rows() -> None:
+    """Selected weekly service IDs may not be defined more than once."""
+
+    def duplicate_first(rows: list[dict[str, str]]) -> None:
+        rows.append(rows[0].copy())
+
+    with pytest.raises(GtfsArchiveError, match="duplicate calendar service IDs"):
+        GtfsSchedule.from_zip(
+            _replace_rows(schedule_bundle(), "calendar.txt", duplicate_first), {"EPP"}
+        )
+
+
+def test_from_zip_rejects_duplicate_calendar_exceptions() -> None:
+    """A service cannot be added or removed twice on the same date."""
+    payload = b"service_id,date,exception_type\nWEEK,20261228,1\nWEEK,20261228,1\n"
+    bundle = _rewrite(schedule_bundle(), {"calendar_dates.txt": payload})
+    with pytest.raises(GtfsArchiveError, match="duplicate calendar exceptions"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
+
+
+@pytest.mark.parametrize(
+    ("date_value", "exception_type"),
+    [("invalid", "1"), ("20261228", "invalid"), ("20261228", "3")],
+)
+def test_from_zip_rejects_invalid_calendar_exceptions(
+    date_value: str, exception_type: str
+) -> None:
+    """Exception dates and kinds must use supported GTFS values."""
+    payload = (
+        f"service_id,date,exception_type\nWEEK,{date_value},{exception_type}\n"
+    ).encode()
+    bundle = _rewrite(schedule_bundle(), {"calendar_dates.txt": payload})
+    with pytest.raises(GtfsArchiveError, match="calendar exception"):
+        GtfsSchedule.from_zip(bundle, {"EPP"})
