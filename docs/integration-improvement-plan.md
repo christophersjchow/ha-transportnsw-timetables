@@ -1,8 +1,17 @@
 # Transport NSW Timetables review and implementation plan
 
-Reviewed 30 December 2026 against [7bb2d8f](https://github.com/christophersjchow/ha-transportnsw-timetables/tree/7bb2d8f83f9fb644a5af06f8e08362015ea1c226). This is a backlog. All tasks are open. Paths to Python modules below are relative to `custom_components/transportnsw_timetables/`. Line numbers refer to that revision.
+Reviewed 30 December 2026 against [7bb2d8f](https://github.com/christophersjchow/ha-transportnsw-timetables/tree/7bb2d8f83f9fb644a5af06f8e08362015ea1c226). Paths to Python modules below are relative to `custom_components/transportnsw_timetables/`. Line numbers refer to that revision. Implementation status is tracked below; tasks remain open until their PRs are merged.
 
 **Start with A, B and C in separate worktrees.** A protects existing behaviour and measures costs. B prevents a broken download from replacing working data. C removes the largest measured source of repeated computation. The other tasks build on these changes. Each agent should take one ID, read its dependencies, reproduce the issue at the public interface, and return a focused diff with evidence. Recheck the cited code if the base has advanced.
+
+## Implementation status
+
+The following work is implemented in the current proposed stack. Every listed PR is still open; none is marked merged.
+
+- **K · GTFS decomposition:** implemented across stacked PRs #15–#18 (open).
+- **I · Profiled optimisations:** implemented in PR #19 (open).
+- **I2 · Remove unused retained stop options:** implemented in PR #20 (open).
+- **J · Minimum-version compatibility, harness and release checks:** implemented on branch `integration/harness-release-compat`, stacked after PR #20 and not yet published.
 
 ## What to preserve
 
