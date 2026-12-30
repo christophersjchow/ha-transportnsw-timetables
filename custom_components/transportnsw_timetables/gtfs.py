@@ -428,6 +428,87 @@ def group_destination_stops(
     return sorted(results, key=lambda group: (group.name.casefold(), group.stop_id))
 
 
+@dataclass(frozen=True)
+class StopSearchIndex:
+    """Search labels and destination groups compiled for one feed archive."""
+
+    stops: tuple[Stop, ...]
+    labels_by_stop_id: Mapping[str, tuple[str, str, str]]
+    groups_by_stop_id: Mapping[str, DestinationStopGroup]
+
+    @classmethod
+    def from_stops(cls, stops: list[Stop]) -> StopSearchIndex:
+        """Compile searchable labels and whole-place membership once."""
+        ordered_stops = tuple(stops)
+        labels = {
+            stop.stop_id: (
+                stop.name.casefold(),
+                stop.code.casefold(),
+                stop.stop_id.casefold(),
+            )
+            for stop in ordered_stops
+        }
+        groups = group_destination_stops(list(ordered_stops))
+        groups_by_stop_id = {
+            stop_id: group for group in groups for stop_id in group.stop_ids
+        }
+        return cls(ordered_stops, labels, groups_by_stop_id)
+
+    def search(self, query: str, limit: int) -> list[Stop]:
+        """Return a bounded, sorted result set using precomputed labels."""
+        normalized = query.strip().casefold()
+        if not normalized or limit <= 0:
+            return []
+        matches = []
+        for stop in self.stops:
+            if any(
+                normalized in label for label in self.labels_by_stop_id[stop.stop_id]
+            ):
+                matches.append(stop)
+                if len(matches) == limit:
+                    break
+        return matches
+
+    def destination_groups_for(
+        self,
+        matched_stop_ids: set[str],
+        *,
+        exclude_stop_id: str | None = None,
+    ) -> list[DestinationStopGroup]:
+        """Resolve matched IDs to complete, deduplicated destination groups."""
+        groups = {
+            group.stop_id: group
+            for stop_id in matched_stop_ids
+            if (group := self.groups_by_stop_id.get(stop_id)) is not None
+            and exclude_stop_id not in group.stop_ids
+        }
+        return sorted(
+            groups.values(), key=lambda group: (group.name.casefold(), group.stop_id)
+        )
+
+    def search_destinations(
+        self,
+        query: str,
+        limit: int,
+        *,
+        exclude_stop_id: str | None = None,
+    ) -> tuple[list[Stop], list[DestinationStopGroup]]:
+        """Search stops and resolve complete destination groups in one pass."""
+        matches = self.search(query, limit)
+        groups = self.destination_groups_for(
+            {stop.stop_id for stop in matches}, exclude_stop_id=exclude_stop_id
+        )
+        return matches, groups
+
+
+def build_stop_search_index(bundle: bytes) -> StopSearchIndex:
+    """Parse one schedule archive into a reusable stop-search index."""
+    stops = available_stops(bundle)
+    if not stops:
+        raise ValueError("The timetable archive has no selectable stops")
+    return StopSearchIndex.from_stops(stops)
+
+
 @dataclass
 class GtfsSchedule:
     """The timetable rows needed to build journeys for selected stations."""

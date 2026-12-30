@@ -83,42 +83,48 @@ def parse_departure_board(payload: bytes) -> list[BoardDeparture]:
     return board
 
 
-# TODO: Remove this baseline exception when stop-finder parsing is split into helpers.
-def parse_stop_finder(  # noqa: C901
-    payload: bytes, stop_name: str
-) -> str | None:
-    """Resolve a GTFS station name to the Trip Planner API's stop ID."""
-    try:
-        document = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise ValueError("TfNSW stop-finder response is not valid JSON") from err
-    if not isinstance(document, dict) or not isinstance(
-        document.get("locations"), list
-    ):
-        raise ValueError("TfNSW stop-finder response is missing locations")
-
-    candidates: list[tuple[dict[str, Any], dict[str, Any], str]] = []
-    for location in document["locations"]:
-        if not isinstance(location, dict):
-            continue
-        if location.get("type") == "stop":
-            stop = location
-        elif location.get("type") == "platform":
-            parent = location.get("parent")
-            if not isinstance(parent, dict) or parent.get("type") != "stop":
-                continue
-            stop = parent
-        else:
-            continue
-
-        stop_id = stop.get("id")
-        if isinstance(stop_id, (str, int)) and str(stop_id).strip():
-            candidates.append((location, stop, str(stop_id)))
-
-    if not candidates:
+def _stop_finder_candidate(
+    location: object,
+) -> tuple[dict[str, Any], dict[str, Any], str] | None:
+    """Normalize a stop or platform result to its usable parent stop ID."""
+    if not isinstance(location, dict):
+        return None
+    if location.get("type") == "stop":
+        stop = location
+    elif location.get("type") == "platform":
+        parent = location.get("parent")
+        if not isinstance(parent, dict) or parent.get("type") != "stop":
+            return None
+        stop = parent
+    else:
         return None
 
-    query = _normalized_name(stop_name)
+    stop_id = stop.get("id")
+    if not isinstance(stop_id, (str, int)) or not str(stop_id).strip():
+        return None
+    return location, stop, str(stop_id)
+
+
+def _stop_finder_candidates(
+    locations: list[Any],
+) -> list[tuple[dict[str, Any], dict[str, Any], str]]:
+    """Keep valid station and child-platform results in provider order."""
+    return [
+        candidate
+        for location in locations
+        if (candidate := _stop_finder_candidate(location)) is not None
+    ]
+
+
+def _single_stop_id(stop_ids: set[str]) -> str | None:
+    """Return an ID only when the candidate set identifies one stop."""
+    return next(iter(stop_ids)) if len(stop_ids) == 1 else None
+
+
+def _select_stop_finder_candidate(
+    candidates: list[tuple[dict[str, Any], dict[str, Any], str]], query: str
+) -> str | None:
+    """Resolve exact names first, then the provider best flag, then uniqueness."""
     exact_ids = {
         stop_id
         for _, stop, stop_id in candidates
@@ -128,21 +134,35 @@ def parse_stop_finder(  # noqa: C901
             if isinstance(stop.get(key), str)
         )
     }
-    if len(exact_ids) == 1:
-        return exact_ids.pop()
+    exact_match = _single_stop_id(exact_ids)
+    if exact_match is not None:
+        return exact_match
 
     best_ids = {
         stop_id
         for location, stop, stop_id in candidates
         if _is_best(location.get("isBest")) or _is_best(stop.get("isBest"))
     }
-    if len(best_ids) == 1:
-        return best_ids.pop()
+    best_match = _single_stop_id(best_ids)
+    if best_match is not None:
+        return best_match
+    return _single_stop_id({stop_id for _, _, stop_id in candidates})
 
-    stop_ids = {stop_id for _, _, stop_id in candidates}
-    if len(stop_ids) == 1:
-        return stop_ids.pop()
-    return None
+
+def parse_stop_finder(payload: bytes, stop_name: str) -> str | None:
+    """Resolve a GTFS station name to the Trip Planner API's stop ID."""
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise ValueError("TfNSW stop-finder response is not valid JSON") from err
+    if not isinstance(document, dict) or not isinstance(
+        document.get("locations"), list
+    ):
+        raise ValueError("TfNSW stop-finder response is missing locations")
+    candidates = _stop_finder_candidates(document["locations"])
+    if not candidates:
+        return None
+    return _select_stop_finder_candidate(candidates, _normalized_name(stop_name))
 
 
 def summarize_stop_finder(payload: bytes, limit: int = 5) -> str:

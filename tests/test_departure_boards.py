@@ -209,6 +209,38 @@ def test_parse_stop_finder_resolves_best_platform_to_parent_stop() -> None:
     assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
 
 
+def test_parse_stop_finder_deduplicates_platforms_by_parent_stop_id() -> None:
+    """Multiple matching platforms at one place resolve to one station ID."""
+    payload = json.dumps(
+        {
+            "locations": [
+                {
+                    "id": "platform-1",
+                    "name": "Platform 1",
+                    "type": "platform",
+                    "parent": {
+                        "id": 10101229,
+                        "name": "Parramatta Station",
+                        "type": "stop",
+                    },
+                },
+                {
+                    "id": "platform-2",
+                    "name": "Platform 2",
+                    "type": "platform",
+                    "parent": {
+                        "id": 10101229,
+                        "disassembledName": "Parramatta Station",
+                        "type": "stop",
+                    },
+                },
+            ]
+        }
+    ).encode()
+
+    assert parse_stop_finder(payload, "Parramatta Station") == "10101229"
+
+
 def test_parse_stop_finder_accepts_string_best_flag() -> None:
     """A string true flag still identifies the API's sole best stop."""
     payload = json.dumps(
