@@ -173,7 +173,8 @@ def _load_endpoint_trip_ids(
             raise GtfsArchiveError(
                 "The timetable archive has an incomplete selected stop time"
             )
-        _validated_stop_time_values(row)
+        # Validate this row in _load_stop_times after all endpoint and block
+        # continuation trip IDs are known, so selected rows are parsed once.
         endpoint_trip_ids.add(trip_id)
     if not stop_time_row_count:
         raise GtfsArchiveError("The timetable archive has no stop-time rows")
