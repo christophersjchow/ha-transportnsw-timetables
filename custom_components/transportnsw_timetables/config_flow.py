@@ -40,6 +40,7 @@ from .gtfs import (
     Stop,
     build_stop_search_index,
 )
+from .ha_compat import get_subentries_of_type
 from .schedule_acquisition import async_get_schedule_acquisition
 
 _LOGGER = logging.getLogger(__name__)
@@ -878,7 +879,7 @@ class TransportNSWConfigFlow(
         feed_id = entry_data.get(CONF_FEED_ID)
         configured_feeds = {
             subentry.data.get(CONF_FEED_ID)
-            for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY)
+            for subentry in get_subentries_of_type(entry, SUBENTRY_TYPE_JOURNEY)
         }
         if not isinstance(feed_id, str) or feed_id not in FEEDS:
             feed_id = next(

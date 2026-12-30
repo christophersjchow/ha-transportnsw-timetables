@@ -24,6 +24,7 @@ from .const import (
 )
 from .coordinator import TransportNSWCoordinator
 from .departure import Departure, format_departures_v2
+from .ha_compat import get_subentries_of_type
 
 
 async def async_setup_entry(
@@ -32,7 +33,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up a source sensor for every configured journey."""
-    for subentry in config_entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY):
+    for subentry in get_subentries_of_type(config_entry, SUBENTRY_TYPE_JOURNEY):
         feed_id = subentry.data["feed_id"]
         coordinator = config_entry.runtime_data.coordinators.get(feed_id)
         if coordinator is None:

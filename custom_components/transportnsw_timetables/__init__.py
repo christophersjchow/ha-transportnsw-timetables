@@ -29,6 +29,7 @@ from .const import (
 )
 from .coordinator import TransportNSWCoordinator
 from .gtfs import Journey
+from .ha_compat import get_subentries_of_type
 from .schedule_acquisition import async_get_schedule_acquisition
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -52,7 +53,7 @@ async def async_setup_entry(
     session: ClientSession = async_get_clientsession(hass)
     base_url = os.environ.get("TFNSW_API_BASE_URL", "https://api.transport.nsw.gov.au")
     journeys_by_feed: dict[str, dict[str, Journey]] = {}
-    for subentry in entry.get_subentries_of_type(SUBENTRY_TYPE_JOURNEY):
+    for subentry in get_subentries_of_type(entry, SUBENTRY_TYPE_JOURNEY):
         feed_id = subentry.data[CONF_FEED_ID]
         destination_stop_ids = subentry.data.get(CONF_DESTINATION_STOP_IDS, [])
         if not isinstance(destination_stop_ids, (list, tuple)):
