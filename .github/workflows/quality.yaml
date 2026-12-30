@@ -22,6 +22,7 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+          cache-dependency-path: requirements_test.txt
       - name: Install test dependencies
         run: python -m pip install -r requirements_test.txt
       - name: Check cyclomatic complexity
@@ -39,3 +40,16 @@ jobs:
           coverage report
       - name: Validate test harness Compose
         run: docker compose -f test-harness/compose.yaml config --quiet
+      - name: Set up minimum supported Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements_test_min_ha.txt
+      - name: Install minimum Home Assistant smoke dependencies
+        run: python -m pip install -r requirements_test_min_ha.txt
+      - name: Smoke test Home Assistant 2025.3 on Python 3.13
+        run: >-
+          python -m pytest -q
+          tests/test_config_flow.py::test_flow_compiles_search_once_and_checks_routes_in_executor
+          tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor

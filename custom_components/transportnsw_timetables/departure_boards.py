@@ -170,7 +170,7 @@ def summarize_stop_finder(payload: bytes, limit: int = 5) -> str:
     """Summarize public Stop Finder candidates without exposing response details."""
     try:
         document = json.loads(payload)
-    except UnicodeDecodeError, json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return "invalid JSON"
     if not isinstance(document, dict) or not isinstance(
         document.get("locations"), list

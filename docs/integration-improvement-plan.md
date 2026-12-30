@@ -24,21 +24,21 @@ Reviewed 30 December 2026 against [7bb2d8f](https://github.com/christophersjchow
 1. **High · Availability (B, F).** README lines 24–28 promise a last valid schedule and optional enrichment. The current first refresh awaits vehicle positions (120 s request timeout), then may await Stop Finder and a board (20 s each). A single slow feed delays sensor creation for all feeds. A required failure cancels peers, and `__init__.py:84–93` propagates just the first grouped error. These are possible waits, not measured startup times.
 2. **High · Matching the right trip (E).** `gtfs.py:635–675,938–997` looks up undated updates on each of three service days. A daily trip can receive one absolute timestamp, cancellation or carriage prediction multiple times. Stop updates use only stop ID, so later calls at the same stop overwrite earlier ones. The undated vehicle fallback has a separate date guard. README line 28 promises matching occupancy.
 3. **Medium · Shared limits (D).** README line 24 describes spacing per key. Runtime clients share a limiter, but `config_flow.py:154–172` creates another client with its own limiter. An add-journey flow can overlap polling. A successful initial wizard also has no handoff of its downloaded ZIP to first setup.
-4. **Medium · Runtime and harness (J).** README line 36 and `hacs.json` advertise HA 2025.3. CI uses only Python 3.14 and HA 2026.12.3. Unparenthesized multi-exception handlers such as `coordinator.py:138` require Python 3.14. Verify the actual minimum before changing support claims. The harness README asks for a Marketplace install over a read-only source mount. Its template sensors exercise card layout independently of the integration.
+4. **Medium · Runtime and harness (J).** The manifest advertises HA 2025.3, whose supported Python minimum is 3.13. The full suite previously ran only on Python 3.14 and HA 2026.12.3; three unparenthesized multi-exception handlers in `matching.py`, `realtime_parser.py` and `departure_boards.py` were Python 3.14-only. The harness README directed users to install the integration from the Marketplace even though its source is mounted read-only. Its template sensors exercise card layout independently of the integration.
 
 ## Performance evidence and reproduction
 
-Local profile on arm64 macOS, Python 3.14.10. One warm-up followed by five measurements with `perf_counter`, medians in milliseconds. Synthetic input, no HA, network, storage or realtime overhead. These measurements compare algorithm costs and cannot estimate a real installation's startup duration.
+Local profile on arm64 macOS, Python 3.14.10, run 30 December 2026 with `python -m tests.profile_offline`. Static timings are medians of three `perf_counter` samples; peak traced memory and loop delay are measured separately. Synthetic input, no live provider traffic. These measurements compare algorithm costs and cannot estimate a real installation's startup duration. See `docs/performance-profiling.md` for the current snapshot and lifecycle request counts.
 
-| Trips per endpoint | Parse ZIP | Query one journey | Check disconnected endpoints |
+| Trips per route | Parse ZIP | Query one journey | Event-loop delay |
 | ---: | ---: | ---: | ---: |
-| 100 | 0.72 | 2.61 | 0.46 |
-| 500 | 3.24 | 35.24 | 10.54 |
-| 1,000 | 6.34 | 125.93 | 40.62 |
+| 100 | 2.125 | 1.748 | 0.151 |
+| 500 | 9.858 | 7.820 | 4.022 |
+| 1,000 | 19.533 | 15.418 | 11.180 |
 
-- Use a deflated ZIP, one bus route, two stops A and B, daily service 2026-12-01 through 2027-01-31. Trip i leaves A at 06:00 plus i minutes and arrives at B 20 minutes later, sequences 1 and 2. Parse with `GtfsSchedule.from_zip` selecting A and B. Call `journeys` at 09:00 Sydney on 28 December 2026 with empty updates. Each case returns 30 rows. For the disconnected check, assign B a disjoint set of trip IDs and call `has_direct_journey` after parsing. That case has twice as many distinct trips.
+- The `tests.profile_offline` profile uses synthetic deflated ZIPs, one bus route and 100, 500 or 1,000 trips, selected stops O/M/D, and a fixed 09:00 Sydney service time. Query median is measured after parsing and each query returns up to 30 rows. Peak traced memory and maximum event-loop delay are also printed. See `docs/performance-profiling.md` for the exact command and a separate lifecycle profile.
 - Separate stop search profile used names `Example {i // 2}, Stand {i % 2}`, string ID i, no parents, query `example 456`, limit 100. Search plus grouping took 25.01 ms at 10,000 stops and 130.95 ms at 50,000. The wizard runs both synchronously. No live feed sizes are assumed.
-- `_destination_time` rebuilds and sorts every destination row for each active origin, then scans for the matching trip. Doubling from 500 to 1,000 raised journey cost 3.57×. Two passes each over trips and stop times during parsing also cost work, but preserve block discovery until a memory and time comparison justifies changing them.
+- The earlier `_destination_time` sort finding predates the sequence-ordered matching implementation. In the current profile, query median grows 1.97× from 500 to 1,000 trips. Treat comparisons with earlier timings as non-equivalent because the fixtures and measurement method changed. Two passes over trips and stop times during parsing remain measured work; preserve block discovery unless a same-fixture comparison justifies changing them.
 
 ## Proposed interfaces
 
@@ -175,23 +175,33 @@ Work in small commits. Each owner supplies tests for their behaviour, updates af
 
 **Own** harness, compatibility, contributor docs, integration-wide CI and final review.
 
-- Verify the advertised minimum HA version using a compatible Python interpreter, import, config flow and subentry setup. Fix syntax or align the documented and HACS minimum with the earliest verified version. Test the pinned current environment as well. Keep checks and dependencies pinned.
-- Correct `test-harness/README.md` to use its mounted integration directly. Keep synthetic card examples labelled as UI fixtures. Add an offline path from synthetic provider bytes through real HA setup and sensor output. Clearly distinguish illustrative ferry decks from supported provider values.
-- Review `.github/workflows/release.yaml:33–47`. It accepts any nonempty set of successful checks and can count unrelated runs. Require the specific Python, hassfest and HACS checks on the selected commit, using the latest applicable attempt. Exercise missing, pending, failed and rerun cases with saved synthetic check data. Keep releases manual.
+- Verify the advertised minimum HA version using a compatible Python interpreter, import, config flow and subentry setup. Home Assistant 2025.3 requires Python 3.13; keep the full suite on Python 3.14 and add a Python 3.13 smoke check pinned to `pytest-homeassistant==2025.3.0`. Keep checks and dependencies pinned.
+- Correct `test-harness/README.md` to use its mounted integration directly. Keep synthetic card examples labelled as UI fixtures. Add offline commands for synthetic provider bytes through real HA setup and sensor output, a warm restart and partial outage recovery. Clearly distinguish illustrative ferry decks from provider values.
+- Review `.github/workflows/release.yaml`. Require exactly the Python, hassfest and HACS checks on the selected commit, using the latest applicable attempt. Wait for missing or pending checks, fail on required failures, and ignore unrelated runs. Exercise these cases and reruns with saved synthetic check data. Keep releases manual.
 - Reconcile docs with measured timings, API counts and failure policy. Review the combined diff twice, first for data correctness and lifecycle, then for performance and tests. Capture per-module coverage and a list of any unverified environment assumptions.
 
 **Accept when** a fresh checkout has one documented verification path and the results demonstrate an offline journey from configuration to sensor, a warm restart, a partial outage and recovery. The three required CI checks must pass before release consideration.
 
 ## Handoff checklist
 
-Each implementation agent should report its task ID, base revision, changed files, behaviour protected, validation results, before/after measurements where applicable, and any remaining dependency. Keep runtime changes separate from unrelated formatting. Follow AGENTS.md and CONTRIBUTING.md. Use Python 3.14 with `requirements_test.txt` for the current check set.
+Each implementation agent should report its task ID, base revision, changed files, behaviour protected, validation results, before/after measurements where applicable, and any remaining dependency. Keep runtime changes separate from unrelated formatting. Follow AGENTS.md and CONTRIBUTING.md. Use Python 3.14 with `requirements_test.txt` for the full check set and Python 3.13 with `requirements_test_min_ha.txt` for the Home Assistant 2025.3 smoke check.
 
 ```sh
 ruff check .
 ruff format --check .
 coverage run -m pytest
-coverage report --fail-under=95
+coverage report --include='custom_components/transportnsw_timetables/api.py,custom_components/transportnsw_timetables/departure*.py,custom_components/transportnsw_timetables/gtfs*.py,custom_components/transportnsw_timetables/platforms.py,custom_components/transportnsw_timetables/realtime*.py,custom_components/transportnsw_timetables/tfnsw_realtime.py' --fail-under=95
+coverage report --fail-under=89
 docker compose -f test-harness/compose.yaml config --quiet
+```
+
+Minimum-version smoke check:
+
+```sh
+python -m pip install -r requirements_test_min_ha.txt
+python -m pytest -q \
+  tests/test_config_flow.py::test_flow_compiles_search_once_and_checks_routes_in_executor \
+  tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor
 ```
 
 After A changes coverage scope, use its documented split reports and gates. Include GitHub Actions Python checks, hassfest and HACS results. A passing Compose configuration check alone does not exercise setup, rendering or live provider behaviour.

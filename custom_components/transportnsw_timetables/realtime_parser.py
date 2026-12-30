@@ -167,7 +167,7 @@ def _event_values(event: Any) -> tuple[int | None, int | None]:
         else:
             try:
                 datetime.fromtimestamp(timestamp, tz=timezone.utc)
-            except OverflowError, OSError, ValueError:
+            except (OverflowError, OSError, ValueError):
                 timestamp = None
     delay = event.delay if event is not None and event.HasField("delay") else None
     return timestamp, delay
