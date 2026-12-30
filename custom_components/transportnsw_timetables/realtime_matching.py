@@ -165,7 +165,7 @@ def _event_times(
     return tuple((timestamp, expected) for timestamp, expected in values if expected)
 
 
-# TODO: Remove this baseline exception when occurrence matching is decomposed (task E).
+# TODO: Remove this baseline exception after matching helper extraction (task K).
 def _undated_event_service_date(  # noqa: C901
     trip: RealtimeTrip,
     occurrences: tuple[ScheduledOccurrence, ...],
