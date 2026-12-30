@@ -2,6 +2,27 @@
 
 This page describes how the integration obtains and updates timetable, realtime, platform, and occupancy data. For installation and journey setup, see the [README](../README.md).
 
+## Journey map data
+
+The bundled **Transport NSW Journey Map** Lovelace card works with the existing Departures journey sensors. It supports every feed configured by this integration: buses, Sydney Trains, Sydney Metro, Sydney Ferries, Inner West Light Rail, CBD & South East Light Rail, and Parramatta Light Rail. Journey configuration and stored config-entry data are unchanged. An existing journey sensor gains map capability after the integration update and Home Assistant restart; the Departures v2 rows keep their existing public format.
+
+Each sensor publishes only a small map extension:
+
+| Attribute | Meaning |
+| --- | --- |
+| `route_map_version` | Map contract version `1`; indicates that this integration sensor supports the map card. |
+| `route_map_status` | `loading`, `ready`, `partial`, or `unavailable`, independently of the timestamp sensor's state. |
+| `route_map_revision` | Opaque static catalog revision, present after a catalog is prepared. Realtime updates do not change it. |
+| `route_map_departures` | At most 30 current departure IDs mapped to their static route variant IDs. |
+
+The card requests the larger route catalog over Home Assistant's authenticated WebSocket API when it needs a map or the catalog revision changes. The command type is `transportnsw_timetables/route_map`; it takes an `entity_id` and can take a `known_revision` to ask whether the cached catalog is unchanged. It resolves one enabled journey sensor at a time, checks the connected user's read permission, and returns only that feed's journey catalog. Geometry is not repeated in sensor state, and the browser does not call TfNSW directly.
+
+Catalog status is `loading`, `ready`, `partial`, or `unavailable`. A valid GTFS shape is clipped to the exact scheduled trip leg. If that cannot be done safely, straight links between known scheduled stop locations are shown as approximate. If there are too few known locations, stop labels remain available without a drawn path. Trains, metro, trams, and ferries use their scheduled shapes or approximate stop links; the integration does not route them along roads or infer live vehicle positions. A two-dimensional route can omit tunnel depth and parallel-track distinctions. A multi-leg catalog preserves a same-vehicle service continuation, but the configured journey still matches direct trips and does not plan transfers.
+
+Route catalogs are built once per accepted timetable revision and reused during realtime updates. A bounded background worker keeps shape work off Home Assistant's event loop and limits concurrent builds. Schedule refresh failures retain the last accepted schedule and map. A map build failure does not prevent the Departures sensor from publishing scheduled trips. The map card keeps its tiles optional; its default OpenStreetMap raster tiles are fetched by the browser, and `basemap: false` disables those requests.
+
+See [the README card examples](../README.md#journey-map-card) for single-feed and mixed-mode YAML.
+
 ## Journey matching and stop search
 
 A journey is a boarding stop and destination place, not a route number. A destination can contain several GTFS stop IDs when a station or interchange has separate stands, platforms, or wharves. The sensor includes every direct service in the selected feed that reaches any of those stops. For example, buses 550 and 625 from stop `211847` to Parramatta Station can appear together even if the timetable assigns them different stands. The same matching applies to other transport modes; transfers are not planned.
@@ -54,3 +75,5 @@ Each configured journey creates one timestamp sensor with:
 - Scheduled and estimated destination arrival times as additional attributes on each trip.
 
 The sensor's unique ID remains tied to the configured journey when its display name changes. Each sensor belongs to its journey subentry, so removing a journey also removes its sensor and device.
+
+The map extension is additive to these attributes and does not alter the Departures card's `departures_version: 2` rows. Its exact fields and authenticated route catalog contract are documented in the [journey map implementation plan](journey-map-card-plan.md).

@@ -1,0 +1,215 @@
+[
+  {
+    "entity_id": "sensor.to_parramatta_departures",
+    "state": "2026-12-30T09:02:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Parramatta",
+      "source": "Buses",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-buses-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-1:trip-550-am:20261230:8": "variant-550-a",
+        "tfnsw:journey-1:trip-625-am:20261230:8": "variant-625-b"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-1:trip-550-am:20261230:8",
+          "line": "550",
+          "mode": "bus",
+          "origin": "Boarding stop",
+          "headsign": "Parramatta",
+          "scheduled": "2026-12-30T09:00:00+11:00",
+          "estimated": "2026-12-30T09:02:00+11:00",
+          "realtime": true,
+          "delay": 120
+        },
+        {
+          "id": "tfnsw:journey-1:trip-625-am:20261230:8",
+          "line": "625",
+          "mode": "bus",
+          "origin": "Boarding stop",
+          "headsign": "Parramatta",
+          "scheduled": "2026-12-30T09:14:00+11:00",
+          "estimated": "2026-12-30T09:14:00+11:00",
+          "realtime": false
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.epping_to_central_train_departures",
+    "state": "2026-12-30T09:09:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Central",
+      "source": "Sydney Trains",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-sydneytrains-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-2:trip-t1-am:20261230:1": "variant-t1-all-stops"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-2:trip-t1-am:20261230:1",
+          "line": "T1",
+          "mode": "train",
+          "origin": "Epping Station",
+          "headsign": "Central Station",
+          "scheduled": "2026-12-30T09:08:00+11:00",
+          "estimated": "2026-12-30T09:09:00+11:00",
+          "realtime": true,
+          "delay": 60,
+          "platform": "1"
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.metro_to_chatswood_departures",
+    "state": "2026-12-30T09:12:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Chatswood",
+      "source": "Sydney Metro",
+      "route_map_version": 1,
+      "route_map_status": "partial",
+      "route_map_revision": "feed-metro-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-3:trip-m1-am:20261230:1": "variant-m1"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-3:trip-m1-am:20261230:1",
+          "line": "M1",
+          "mode": "metro",
+          "origin": "Tallawong Station",
+          "headsign": "Chatswood Station",
+          "scheduled": "2026-12-30T09:12:00+11:00",
+          "estimated": "2026-12-30T09:12:00+11:00",
+          "realtime": false
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.circular_quay_to_manly_departures",
+    "state": "2026-12-30T09:14:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Manly",
+      "source": "Sydney Ferries",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-sydneyferries-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-4:trip-f1-am:20261230:1": "variant-f1"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-4:trip-f1-am:20261230:1",
+          "line": "F1",
+          "mode": "ferry",
+          "origin": "Circular Quay Wharf 3",
+          "headsign": "Manly",
+          "scheduled": "2026-12-30T09:14:00+11:00",
+          "estimated": "2026-12-30T09:14:00+11:00",
+          "realtime": false,
+          "occupancy": "moderate"
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.inner_west_light_rail_departures",
+    "state": "2026-12-30T09:17:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Central",
+      "source": "Sydney Light Rail — Inner West",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-sydney_lightrail_innerwest-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-5:trip-l1-am:20261230:1": "variant-l1"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-5:trip-l1-am:20261230:1",
+          "line": "L1",
+          "mode": "tram",
+          "origin": "Lilyfield Light Rail",
+          "headsign": "Central Chalmers Street",
+          "scheduled": "2026-12-30T09:17:00+11:00",
+          "estimated": "2026-12-30T09:17:00+11:00",
+          "realtime": false
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.cbd_southeast_light_rail_departures",
+    "state": "2026-12-30T09:20:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Randwick",
+      "source": "Sydney Light Rail — CBD & South East",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-sydney_lightrail_cbdandsoutheast-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-6:trip-l2-am:20261230:1": "variant-l2"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-6:trip-l2-am:20261230:1",
+          "line": "L2",
+          "mode": "tram",
+          "origin": "Central Chalmers Street",
+          "headsign": "Randwick Light Rail",
+          "scheduled": "2026-12-30T09:20:00+11:00",
+          "estimated": "2026-12-30T09:20:00+11:00",
+          "realtime": false
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.parramatta_light_rail_departures",
+    "state": "2026-12-30T09:22:00+11:00",
+    "attributes": {
+      "departures_version": 2,
+      "journey_name": "To Carlingford",
+      "source": "Parramatta Light Rail",
+      "route_map_version": 1,
+      "route_map_status": "ready",
+      "route_map_revision": "feed-parramatta_lightrail-20261230-01",
+      "route_map_departures": {
+        "tfnsw:journey-7:trip-pl1-am:20261230:1": "variant-pl1"
+      },
+      "departures": [
+        {
+          "id": "tfnsw:journey-7:trip-pl1-am:20261230:1",
+          "line": "PL1",
+          "mode": "tram",
+          "origin": "Westmead Light Rail",
+          "headsign": "Carlingford Light Rail",
+          "scheduled": "2026-12-30T09:22:00+11:00",
+          "estimated": "2026-12-30T09:22:00+11:00",
+          "realtime": false
+        }
+      ]
+    }
+  },
+  {
+    "entity_id": "sensor.old_departures_sensor",
+    "state": "unknown",
+    "attributes": {
+      "departures_version": 2,
+      "source": "Buses",
+      "departures": []
+    }
+  }
+]

@@ -6,6 +6,7 @@ import csv
 from dataclasses import dataclass
 from datetime import date, datetime
 import io
+import math
 import zipfile
 import zlib
 
@@ -20,7 +21,13 @@ from .gtfs_archive import (
     _table_member,
     _validated_stop_time_values,
 )
-from .gtfs_models import ParsedGtfsSchedule, Route, Stop, StopTime, Trip
+from .gtfs_models import ParsedGtfsSchedule, Route, ShapePoint, Stop, StopTime, Trip
+
+MAX_SHAPE_IDS = 5_000
+MAX_SHAPE_MEMBER_BYTES = 256 * 1024 * 1024
+MAX_SHAPE_POINTS_PER_ID = 50_000
+MAX_SHAPE_POINTS_TOTAL = 500_000
+MAX_SHAPE_ROWS = 2_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +85,14 @@ def load_schedule(bundle: bytes, selected_stop_ids: set[str]) -> ParsedGtfsSched
             )
             trips_by_block = _group_trips_by_block(loaded_trips.trips)
             routes = _load_routes(archive, loaded_trips.route_ids)
+            shapes = _load_shapes(
+                archive,
+                {
+                    trip.shape_id
+                    for trip in loaded_trips.trips.values()
+                    if trip.shape_id
+                },
+            )
             calendar, calendar_dates = _load_calendars(
                 archive,
                 calendar_member is not None,
@@ -111,6 +126,8 @@ def load_schedule(bundle: bytes, selected_stop_ids: set[str]) -> ParsedGtfsSched
         calendar_dates=calendar_dates,
         timezone=timezone,
         missing_stop_ids=selected_stops.missing_stop_ids,
+        stop_details=_map_stop_details(selected_stops, trip_stop_times),
+        shapes=shapes,
     )
 
 
@@ -206,6 +223,7 @@ def _load_endpoint_trips(
             service_id=service_id,
             headsign=_cell(row, "trip_headsign"),
             block_id=_cell(row, "block_id"),
+            shape_id=_cell(row, "shape_id"),
         )
         endpoint_trips[trip_id] = trip
         if trip.block_id:
@@ -251,6 +269,7 @@ def _load_referenced_trips(
             service_id=service_id,
             headsign=_cell(row, "trip_headsign"),
             block_id=block_id,
+            shape_id=_cell(row, "shape_id"),
         )
         if trip_id in trips:
             raise GtfsArchiveError(
@@ -313,6 +332,7 @@ def _load_stop_times(
             platform=source_stop.platform,
             arrival_time=arrival_time or departure_time,
             station_id=station_id,
+            shape_dist_traveled=_optional_distance(row),
         )
         trip_stop_times[trip_id].append(stop_time)
         if station_id in selected_stop_ids:
@@ -376,6 +396,209 @@ def _group_trips_by_block(trips: dict[str, Trip]) -> dict[tuple[str, str], list[
         if trip.block_id:
             trips_by_block.setdefault((trip.service_id, trip.block_id), []).append(trip)
     return trips_by_block
+
+
+def _map_stop_details(
+    selected_stops: _SelectedStops,
+    trip_stop_times: dict[str, list[StopTime]],
+) -> dict[str, Stop]:
+    """Retain referenced physical stops and their configured station parents."""
+    stop_ids = {
+        stop_time.stop_id
+        for stop_times in trip_stop_times.values()
+        for stop_time in stop_times
+    }
+    stop_ids.update(selected_stops.stops)
+    for stop_id in tuple(stop_ids):
+        stop = selected_stops.stop_lookup.get(stop_id)
+        if stop is not None and stop.parent_station:
+            stop_ids.add(stop.parent_station)
+    return {
+        stop_id: selected_stops.stop_lookup[stop_id]
+        for stop_id in stop_ids
+        if stop_id in selected_stops.stop_lookup
+    }
+
+
+def _optional_distance(row: dict[str, str]) -> float | None:
+    """Parse a non-negative stop-shape distance while tolerating absent data."""
+    value = _cell(row, "shape_dist_traveled")
+    if not value:
+        return None
+    try:
+        distance = float(value)
+    except ValueError:
+        return None
+    return distance if math.isfinite(distance) and distance >= 0 else None
+
+
+def _discard_invalid_shape(
+    shape_id: str,
+    points_by_shape: dict[str, list[ShapePoint]],
+    sequences_by_shape: dict[str, set[int]],
+    invalid_shapes: set[str],
+) -> int:
+    """Remove a shape whose sequence cannot be trusted and adjust the point count."""
+    invalid_shapes.add(shape_id)
+    removed = len(points_by_shape.pop(shape_id, ()))
+    sequences_by_shape.pop(shape_id, None)
+    return -removed
+
+
+def _add_shape_point(
+    row: dict[str, str],
+    selected_shape_ids: set[str],
+    points_by_shape: dict[str, list[ShapePoint]],
+    sequences_by_shape: dict[str, set[int]],
+    invalid_shapes: set[str],
+) -> int:
+    """Add one valid selected shape point or invalidate its shape."""
+    shape_id = _cell(row, "shape_id")
+    if shape_id not in selected_shape_ids or shape_id in invalid_shapes:
+        return 0
+
+    point = _shape_point(row)
+    if point is None:
+        return _discard_invalid_shape(
+            shape_id, points_by_shape, sequences_by_shape, invalid_shapes
+        )
+
+    sequences = sequences_by_shape.setdefault(shape_id, set())
+    if point.sequence in sequences:
+        return _discard_invalid_shape(
+            shape_id, points_by_shape, sequences_by_shape, invalid_shapes
+        )
+
+    points = points_by_shape.setdefault(shape_id, [])
+    if len(points) >= MAX_SHAPE_POINTS_PER_ID:
+        return _discard_invalid_shape(
+            shape_id, points_by_shape, sequences_by_shape, invalid_shapes
+        )
+
+    sequences.add(point.sequence)
+    points.append(point)
+    return 1
+
+
+def _load_shapes(
+    archive: zipfile.ZipFile, selected_shape_ids: set[str]
+) -> dict[str, tuple[ShapePoint, ...]]:
+    """Load a bounded set of valid shapes without making them required data."""
+    if not selected_shape_ids or len(selected_shape_ids) > MAX_SHAPE_IDS:
+        return {}
+
+    try:
+        member = _table_member(archive, "shapes.txt")
+        if member is None or archive.getinfo(member).file_size > MAX_SHAPE_MEMBER_BYTES:
+            return {}
+        points_by_shape: dict[str, list[ShapePoint]] = {}
+        sequences_by_shape: dict[str, set[int]] = {}
+        invalid_shapes: set[str] = set()
+        total_points = 0
+        row_count = 0
+        for row in _rows(
+            archive,
+            "shapes.txt",
+            headers=("shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"),
+        ):
+            row_count += 1
+            if row_count > MAX_SHAPE_ROWS:
+                return {}
+            total_points += _add_shape_point(
+                row,
+                selected_shape_ids,
+                points_by_shape,
+                sequences_by_shape,
+                invalid_shapes,
+            )
+            if total_points > MAX_SHAPE_POINTS_TOTAL:
+                return {}
+    except (
+        zipfile.BadZipFile,
+        GtfsArchiveError,
+        csv.Error,
+        UnicodeDecodeError,
+        OSError,
+        EOFError,
+        RuntimeError,
+        zlib.error,
+    ):
+        return {}
+
+    return _freeze_valid_shapes(points_by_shape, invalid_shapes)
+
+
+def _freeze_valid_shapes(
+    points_by_shape: dict[str, list[ShapePoint]], invalid_shapes: set[str]
+) -> dict[str, tuple[ShapePoint, ...]]:
+    """Sort valid shapes and omit incomplete or inconsistent geometry."""
+    result: dict[str, tuple[ShapePoint, ...]] = {}
+    for shape_id, points in points_by_shape.items():
+        if shape_id in invalid_shapes or len(points) < 2:
+            continue
+        ordered_points = _ordered_shape_points(points)
+        if ordered_points is not None:
+            result[shape_id] = ordered_points
+    return result
+
+
+def _shape_point(row: dict[str, str]) -> ShapePoint | None:
+    """Validate a shape point's sequence, coordinate and optional distance."""
+    shape_id = _cell(row, "shape_id")
+    try:
+        sequence = int(_cell(row, "shape_pt_sequence"))
+    except ValueError:
+        return None
+    if not shape_id or sequence < 0:
+        return None
+    latitude = _coordinate(_cell(row, "shape_pt_lat"), -90, 90)
+    longitude = _coordinate(_cell(row, "shape_pt_lon"), -180, 180)
+    if latitude is None or longitude is None:
+        return None
+    distance = _optional_shape_distance(row)
+    if _cell(row, "shape_dist_traveled") and distance is None:
+        return None
+    return ShapePoint(sequence, latitude, longitude, distance)
+
+
+def _optional_shape_distance(row: dict[str, str]) -> float | None:
+    """Parse an optional shape distance without inventing a default."""
+    value = _cell(row, "shape_dist_traveled")
+    if not value:
+        return None
+    try:
+        distance = float(value)
+    except ValueError:
+        return None
+    return distance if math.isfinite(distance) and distance >= 0 else None
+
+
+def _coordinate(value: str, minimum: int, maximum: int) -> float | None:
+    """Parse a finite coordinate within one inclusive WGS84 axis range."""
+    if not value:
+        return None
+    try:
+        coordinate = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(coordinate) or not minimum <= coordinate <= maximum:
+        return None
+    return coordinate
+
+
+def _ordered_shape_points(
+    points: list[ShapePoint],
+) -> tuple[ShapePoint, ...] | None:
+    """Sort shape points and reject conflicting distance order."""
+    ordered = tuple(sorted(points, key=lambda point: point.sequence))
+    distances = [point.distance_traveled for point in ordered]
+    present_distances = [distance for distance in distances if distance is not None]
+    if any(
+        previous >= current
+        for previous, current in zip(present_distances, present_distances[1:])
+    ):
+        return None
+    return ordered
 
 
 def _load_routes(archive: zipfile.ZipFile, route_ids: set[str]) -> dict[str, Route]:

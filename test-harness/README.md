@@ -1,30 +1,48 @@
 # Home Assistant harness
 
-This runs an isolated Home Assistant container with synthetic Departures sensors for trains, metro, buses, ferries and light rail. The examples include delays, an eight-car train, carriage occupancy, ferry decks, multiple trips, and routes 550 and 625 departing the same stop for Parramatta. These template sensors are UI fixtures; they are not entities created by the integration or values read from Transport for NSW. The ferry-deck occupancy example is illustrative only and does not represent a supported provider field. The integration source is mounted read-only so source changes can be loaded by restarting this test container.
+This Compose project runs a separate Home Assistant instance and a small local synthetic TfNSW API fixture server. The Home Assistant container points `TFNSW_API_BASE_URL` at that fixture server, so adding Transport NSW Timetables here uses only generated GTFS and empty GTFS Realtime responses. Enter any placeholder API key, such as `harness-only`; the server accepts it and does not contact Transport for NSW.
 
-The synthetic sensors let you check card layout without sending live requests or storing an API key. The repository's pytest suite separately loads the real integration inside Home Assistant's test fixtures and checks config flow, schedule parsing and realtime handling.
+The fixture server exposes the schedule and realtime paths for all seven feeds. Its synthetic schedules include two same-colour bus routes to different Parramatta stands, all-stops and limited-stop Sydney Train patterns, a metro alignment, schematic ferry stops, and separate Inner West, CBD & South East, and Parramatta light rail routes. The default map cards turn the basemap off, so the dashboard does not request external map tiles. Existing template sensors remain on the Board fixtures view for Departures card layout checks; they are not integration entities and cannot answer the route-map WebSocket command.
 
 ## Start
 
-Run Docker Compose with test-harness/compose.yaml and open http://localhost:8124. Complete the local Home Assistant onboarding.
+From this directory:
 
-Install the Departures card from the Marketplace in this test instance, then add its resource if it is not added automatically:
+```sh
+docker compose up -d
+```
 
-    /hacsfiles/departures-card/departures-card.js
+Open <http://localhost:8124> and complete the local Home Assistant onboarding. The integration source is mounted read-only at `/config/custom_components/transportnsw_timetables`; restart the container after source edits. Open the **Transport test** dashboard. Its **Board fixtures** view shows the existing template sensor examples.
 
-Open the **Transport test** dashboard. It has one card per mode and eight-carriage train and illustrative ferry-deck examples.
+The Board fixtures view uses the separate [Departures card](https://github.com/jesmak/departures-card). Install that card from Marketplace/HACS and add `/hacsfiles/departures-card/departures-card.js` as a dashboard resource if it was not registered automatically. The Journey Map card is bundled with this integration and loads automatically after its first configured entry starts.
 
-The integration is already available from its mounted source at `/config/custom_components/transportnsw_timetables`. To load source edits, restart the Home Assistant container. If you choose to add the integration in this harness, open **Settings → Devices & services → Add integration** and select **Transport NSW Timetables**; do not install the integration from the Marketplace. This interactive setup requires a TfNSW API key and makes live provider requests. The Departures card is separate and can be installed from the Marketplace as described above. The offline pytest fixtures documented below make no provider requests.
+## Configure synthetic journeys
+
+Add **Transport NSW Timetables** from **Settings → Devices & services → Add integration**. Use any placeholder key; the local fixture server handles the request. Add these journey names, feeds, origins, and destinations:
+
+| Journey name | Feed | Origin | Destination |
+| --- | --- | --- | --- |
+| Map Bus Parramatta | Buses | Pennant Hills Rd Opp Cumberland High School | Parramatta Station |
+| Map Train Central | Sydney Trains | Epping Station | Central Station |
+| Map Metro Chatswood | Sydney Metro | Tallawong Station | Chatswood Station |
+| Map Ferry Manly | Sydney Ferries | Circular Quay Wharf 3 | Manly Wharf |
+| Map Inner West Central | Sydney Light Rail — Inner West | Lilyfield Light Rail | Central Chalmers Street |
+| Map CBD Light Rail Randwick | Sydney Light Rail — CBD & South East | Central Chalmers Street | Randwick Light Rail |
+| Map Parramatta Light Rail Carlingford | Parramatta Light Rail | Westmead Light Rail | Carlingford Light Rail |
+
+The card examples use entity IDs based on those journey names. If Home Assistant generates a different ID, replace it in `config/dashboards.yaml`. The integration automatically loads the map card while at least one integration entry is active. The **Journey maps** view has a mixed-mode map and a separate example for each feed.
+
+The map data comes from the scheduled synthetic GTFS shapes and stop coordinates. The ferry and one bus service have no shape and use dashed stop-to-stop paths. The route IDs, stops, departures, and coordinates are fictional. Timetables repeat through the day and contain no live delay or vehicle-position data.
 
 ## Offline integration checks
 
-The pytest fixtures exercise Home Assistant setup with synthetic GTFS, realtime and board responses. They do not call Transport for NSW and need no API key. From the repository root, run the complete config flow, subentry setup and sensor contract check:
+Repository tests exercise Home Assistant setup, config flow, route matching, sensor publication, catalog responses, and permission checks with synthetic schedule and realtime payloads. They do not call Transport for NSW and need no API key. From the repository root:
 
 ```sh
-python -m pytest -q tests/test_integration.py::test_config_flow_reuses_one_key_for_multiple_mode_journeys
+python -m pytest -q tests/test_route_map_ws.py tests/test_lovelace.py
 ```
 
-To reproduce a warm restart with the last valid timetable and recovery from a partial provider outage, run:
+The existing schedule cache and independent-feed checks remain useful for verifying failure recovery:
 
 ```sh
 python -m pytest -q \
@@ -32,10 +50,16 @@ python -m pytest -q \
   tests/test_integration.py::test_trip_update_access_failure_keeps_scheduled_departures
 ```
 
-The first test saves a synthetic timetable, fails a refresh, and verifies the saved timetable survives setup again. The second verifies scheduled departures remain available when the optional trip update endpoint fails. The Compose dashboard itself remains a card-layout fixture; these pytest commands exercise the integration.
+Validate the Compose file without starting containers:
+
+```sh
+docker compose config --quiet
+```
 
 ## Stop
 
-Run docker compose down from test-harness.
+```sh
+docker compose down
+```
 
-This harness uses a separate Home Assistant config in this directory. It does not mount or modify the production Home Assistant configuration.
+The harness uses `test-harness/config` and its own Compose network. It does not mount or modify another Home Assistant configuration. The fixture server is only reachable on the Compose network and is not published on the host.

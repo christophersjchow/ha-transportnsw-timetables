@@ -7,6 +7,7 @@ import json
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,7 +24,10 @@ from custom_components.transportnsw_timetables.const import (
     DOMAIN,
     SUBENTRY_TYPE_JOURNEY,
 )
-from custom_components.transportnsw_timetables import async_migrate_entry
+from custom_components.transportnsw_timetables import (
+    async_migrate_entry,
+    async_unload_entry,
+)
 from custom_components.transportnsw_timetables.coordinator import (
     TransportNSWCoordinator,
 )
@@ -57,6 +61,31 @@ from tests.helpers import (
 def test_light_rail_feeds_use_tram_icon(feed_id: str) -> None:
     """All light rail feeds use the same Home Assistant tram icon."""
     assert _feed_icon(feed_id) == "mdi:tram"
+
+
+async def test_unload_entry_shuts_down_each_feed_coordinator() -> None:
+    """Successful unload waits for map and optional coordinator tasks."""
+    coordinator = SimpleNamespace(async_shutdown=AsyncMock())
+    unload_platforms = AsyncMock(return_value=True)
+    entry = SimpleNamespace(
+        entry_id="account-1",
+        runtime_data=SimpleNamespace(coordinators={"buses": coordinator}),
+    )
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_unload_platforms=unload_platforms,
+            async_entries=lambda _domain: [],
+        )
+    )
+
+    with patch(
+        "custom_components.transportnsw_timetables.remove_card_module"
+    ) as remove_card_module:
+        assert await async_unload_entry(hass, entry)
+
+    unload_platforms.assert_awaited_once()
+    coordinator.async_shutdown.assert_awaited_once()
+    remove_card_module.assert_called_once_with(hass)
 
 
 def test_main_config_flow_translates_product_access_error() -> None:
@@ -97,6 +126,8 @@ async def _await_coordinator_tasks(coordinator: TransportNSWCoordinator) -> None
     if task := coordinator._initial_refresh_task:
         await asyncio.wait_for(task, timeout=5)
     if task := coordinator._optional_refresh_task:
+        await asyncio.wait_for(task, timeout=5)
+    if task := coordinator._route_map_task:
         await asyncio.wait_for(task, timeout=5)
 
 
@@ -178,6 +209,61 @@ async def test_setup_entry_creates_direct_journey_sensor(
     assert entity.attributes["origin_stop_id"] == "EPP"
     assert entity.attributes["destination_stop_ids"] == ["PAR"]
     assert entity.attributes["destination_name"] == "Parramatta Station"
+    assert entity.attributes["route_map_version"] == 1
+    assert entity.attributes["route_map_status"] == "unavailable"
+    assert entity.attributes["route_map_revision"].startswith("sydneytrains-")
+    assert entity.attributes["route_map_departures"]
+
+
+async def test_route_map_build_failure_keeps_departures_available(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Optional route-map failures do not replace scheduled sensor data."""
+    freezer.move_to(now_sydney())
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="map-failure-account",
+        version=2,
+        data={CONF_API_KEY: "test-key"},
+        subentries_data=[_journey_subentry()],
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_schedule",
+            return_value=schedule_bundle(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_trip_updates",
+            return_value=_cancelled_t9_update(),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_vehicle_positions",
+            return_value=vehicle_positions_feed(start_date=""),
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.api.TfNSWClient.async_get_departure_board",
+            return_value=b'{"stopEvents": []}',
+        ),
+        patch(
+            "custom_components.transportnsw_timetables.coordinator._build_route_catalogs",
+            side_effect=ValueError("synthetic optional map failure"),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await _await_entry_coordinator_tasks(entry)
+
+    entity = next(
+        state
+        for state in hass.states.async_all("sensor")
+        if state.attributes.get("destination_stop_id") == "PAR"
+    )
+    assert entity.attributes["departures_version"] == 2
+    assert isinstance(entity.attributes["departures"], list)
+    assert entity.attributes["route_map_version"] == 1
+    assert entity.attributes["route_map_status"] == "unavailable"
     assert entity.attributes["stop_name"] == "Epping Station → Parramatta Station"
     assert entity.attributes["attribution"] == "Transport for NSW"
     assert entity.attributes["departures"][0]["line"] == "T9"

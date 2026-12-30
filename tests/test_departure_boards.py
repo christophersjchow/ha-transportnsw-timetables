@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -412,6 +413,27 @@ def test_merge_platforms_uses_only_unambiguous_matching_route_and_time() -> None
 
     assert [item.platform for item in actual] == ["1", "4", "5", None, None]
     assert departures[0].platform == "1"
+
+
+def test_platform_enrichment_preserves_map_match_key() -> None:
+    """A realtime platform replacement retains the map's static match link."""
+    scheduled = replace(
+        _departure("T1", "train", "2026-12-29T13:14:00+11:00"),
+        map_match_key=(("trip-1", 1, 4),),
+    )
+    board = [
+        BoardDeparture(
+            "T1",
+            "City Circle",
+            datetime(2026, 12, 29, 13, 14, tzinfo=ZoneInfo("Australia/Sydney")),
+            "3",
+        )
+    ]
+
+    enriched = merge_platforms([scheduled], board)[0]
+
+    assert enriched.platform == "3"
+    assert enriched.map_match_key == (("trip-1", 1, 4),)
 
 
 def test_merge_platforms_with_no_board_leaves_departures_unchanged() -> None:

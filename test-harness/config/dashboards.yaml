@@ -20,3 +20,62 @@ views:
         title: Light Rail
         entities:
           - sensor.departures_harness_parramatta_light_rail
+  - title: Journey maps
+    path: journey-maps
+    icon: mdi:map-marker-path
+    cards:
+      - type: custom:transportnsw-journey-map-card
+        title: Synthetic mixed-mode journeys
+        entities:
+          - sensor.map_bus_parramatta_departures
+          - sensor.map_train_central_departures
+          - sensor.map_metro_chatswood_departures
+          - sensor.map_ferry_manly_departures
+          - sensor.map_inner_west_central_departures
+          - sensor.map_cbd_light_rail_randwick_departures
+          - sensor.map_parramatta_light_rail_carlingford_departures
+        height: 460
+        basemap: false
+        show_intermediate_stops: true
+      - type: custom:transportnsw-journey-map-card
+        title: Branching bus routes to Parramatta
+        entities:
+          - sensor.map_bus_parramatta_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: Sydney Trains patterns
+        entities:
+          - sensor.map_train_central_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: Sydney Metro
+        entities:
+          - sensor.map_metro_chatswood_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: Sydney Ferries
+        entities:
+          - sensor.map_ferry_manly_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: Inner West Light Rail
+        entities:
+          - sensor.map_inner_west_central_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: CBD & South East Light Rail
+        entities:
+          - sensor.map_cbd_light_rail_randwick_departures
+        height: 360
+        basemap: false
+      - type: custom:transportnsw-journey-map-card
+        title: Parramatta Light Rail
+        entities:
+          - sensor.map_parramatta_light_rail_carlingford_departures
+        height: 360
+        basemap: false

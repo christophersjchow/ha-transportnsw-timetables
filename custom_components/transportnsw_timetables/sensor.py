@@ -20,10 +20,12 @@ from .const import (
     CONF_DESTINATION_NAME,
     CONF_DESTINATION_STOP_IDS,
     CONF_JOURNEY_NAME,
+    MAX_DEPARTURES,
     SUBENTRY_TYPE_JOURNEY,
 )
 from .coordinator import TransportNSWCoordinator
 from .departure import Departure, format_departures_v2
+from .gtfs_route_map import RouteCatalog
 from .ha_compat import get_subentries_of_type
 
 
@@ -51,7 +53,9 @@ class TransportNSWJourneySensor(
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_has_entity_name = True
-    _unrecorded_attributes = frozenset({"departures", "unavailable_stop_ids"})
+    _unrecorded_attributes = frozenset(
+        {"departures", "unavailable_stop_ids", "route_map_departures"}
+    )
 
     def __init__(
         self, coordinator: TransportNSWCoordinator, subentry: ConfigSubentry
@@ -86,7 +90,7 @@ class TransportNSWJourneySensor(
         """Return the direct-journey departures-card attributes."""
         snapshot = self.coordinator.snapshot
         if snapshot is None:
-            return {}
+            return {"route_map_version": 1, "route_map_status": "loading"}
         schedule = snapshot.schedule
         subentry_data = self._subentry.data
         origin_id = subentry_data["origin_stop_id"]
@@ -132,7 +136,18 @@ class TransportNSWJourneySensor(
             "source": FEEDS[self._feed_id].name,
             "journey_name": title,
             "departures": format_departures_v2(departures),
+            "route_map_version": 1,
+            "route_map_status": getattr(snapshot, "route_map_statuses", {}).get(
+                self._journey_id, "loading"
+            ),
+            "route_map_departures": _route_map_departures(
+                departures,
+                getattr(snapshot, "route_catalogs", {}).get(self._journey_id),
+            ),
         }
+        catalog = getattr(snapshot, "route_catalogs", {}).get(self._journey_id)
+        if catalog is not None:
+            attributes["route_map_revision"] = catalog.revision
         if unavailable_stop_ids:
             attributes["unavailable_stop_ids"] = unavailable_stop_ids
         if origin is not None and origin.code:
@@ -161,3 +176,18 @@ def _feed_icon(feed_id: str) -> str:
     if feed_id == "metro":
         return "mdi:subway"
     return "mdi:train"
+
+
+def _route_map_departures(
+    departures: list[Departure], catalog: RouteCatalog | None
+) -> dict[str, str]:
+    """Join the currently published departure IDs to retained catalog variants."""
+    if catalog is None:
+        return {}
+    associations = catalog.variant_by_match_key
+    return {
+        departure.id: variant_id
+        for departure in departures[:MAX_DEPARTURES]
+        if departure.map_match_key is not None
+        and (variant_id := associations.get(departure.map_match_key)) is not None
+    }

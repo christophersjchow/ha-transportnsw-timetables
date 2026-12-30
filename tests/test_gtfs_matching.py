@@ -138,6 +138,13 @@ def test_multiple_calls_at_a_looping_station_keep_each_boarding_occurrence() -> 
         (1, 2),
         (3, 4),
     ]
+    assert [match.map_match_key for match in matches] == [
+        (("loop", 1, 2),),
+        (("loop", 3, 4),),
+    ]
+    assert [
+        [stop.stop_id for stop in match.legs[0].stop_times] for match in matches
+    ] == [["A", "B"], ["A", "B"]]
 
 
 def test_trip_without_selected_destination_is_not_a_direct_journey() -> None:
@@ -171,6 +178,7 @@ def test_destination_group_order_breaks_equal_sequence_ties() -> None:
 
     assert len(matches) == 1
     assert matches[0].arrival_stop.stop_id == "B2"
+    assert [stop.stop_id for stop in matches[0].legs[0].stop_times] == ["A", "B2"]
 
 
 def test_same_block_cycle_is_visited_once_per_boarding_occurrence() -> None:
@@ -261,3 +269,27 @@ def test_match_cache_is_schedule_scoped_not_global() -> None:
     second = GtfsSchedule.from_zip(schedule_bundle(), {"EPP", "PAR"})
 
     assert first.match("EPP", ("PAR",)) is not second.match("EPP", ("PAR",))
+
+
+def test_block_match_retains_each_inclusive_trip_leg() -> None:
+    """Map identity includes both exact trip segments through a vehicle block."""
+    schedule = GtfsSchedule.from_zip(block_schedule_bundle(), {"PAR", "TWN"})
+
+    match = schedule.match("PAR", ("TWN",))[0]
+
+    assert [
+        (
+            leg.trip.trip_id,
+            leg.boarding_stop.sequence,
+            leg.alighting_stop.sequence,
+            tuple(stop.stop_id for stop in leg.stop_times),
+        )
+        for leg in match.legs
+    ] == [
+        ("TRIP_TO_CENTRAL", 1, 2, ("PAR1", "CEN18")),
+        ("TRIP_FROM_CENTRAL", 1, 2, ("CEN18", "TWN2")),
+    ]
+    assert match.map_match_key == (
+        ("TRIP_TO_CENTRAL", 1, 2),
+        ("TRIP_FROM_CENTRAL", 1, 2),
+    )

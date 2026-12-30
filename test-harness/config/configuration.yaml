@@ -7,7 +7,6 @@ homeassistant:
   country: AU
 
 lovelace:
-  mode: yaml
   dashboards:
     transport-nsw-harness:
       mode: yaml

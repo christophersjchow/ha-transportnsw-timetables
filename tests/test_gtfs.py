@@ -541,6 +541,7 @@ def test_departure_values_stay_typed_until_the_v2_facade() -> None:
     assert all(isinstance(item, Departure) for item in typed)
     assert all(isinstance(item.scheduled, datetime) for item in typed)
     assert all(isinstance(item.estimated, datetime) for item in typed)
+    assert all(item.map_match_key is not None for item in typed)
     assert {item["mode"] for item in rows} == {
         "train",
         "metro",
@@ -549,6 +550,7 @@ def test_departure_values_stay_typed_until_the_v2_facade() -> None:
         "tram",
     }
     assert all(item["realtime"] is False for item in rows)
+    assert all("map_match_key" not in item for item in rows)
     assert all("occupancy" not in item for item in rows)
     assert all("platform" not in item for item in rows if item["mode"] == "bus")
 

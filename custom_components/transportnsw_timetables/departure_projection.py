@@ -566,6 +566,7 @@ def _typed_departure(
             timing.scheduled_arrival if timing.estimated_arrival is not None else None
         ),
         arrival_estimated=timing.estimated_arrival,
+        map_match_key=match.map_match_key,
     )
 
 
