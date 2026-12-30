@@ -895,74 +895,78 @@ class GtfsSchedule:
             for match in matches
             for trip in (match.boarding_trip, match.arrival_trip)
         }
-        scheduled_occurrences: list[ScheduledOccurrence] = []
-        for service_day in service_days:
-            active_services = active_services_by_day[service_day]
-            service_date = service_dates[service_day]
-            for trip_id in relevant_trip_ids:
-                trip = self.trips.get(trip_id)
-                if trip is None or trip.service_id not in active_services:
-                    continue
-                for stop_time in self.trip_stop_times.get(trip_id, ()):
-                    try:
-                        arrival = (
-                            _service_time(
-                                service_day, stop_time.arrival_time, self.timezone
-                            )
-                            if stop_time.arrival_time
-                            else None
-                        )
-                        departure = (
-                            _service_time(
-                                service_day, stop_time.departure_time, self.timezone
-                            )
-                            if stop_time.departure_time
-                            else None
-                        )
-                    except ValueError:
-                        continue
-                    scheduled_occurrences.append(
-                        ScheduledOccurrence(
-                            trip_id=trip_id,
-                            service_date=service_date,
-                            stop_id=stop_time.stop_id,
-                            stop_sequence=stop_time.sequence,
-                            arrival=arrival,
-                            departure=departure,
-                        )
-                    )
-        realtime_by_occurrence = resolve_realtime_updates(
-            realtime, scheduled_occurrences, local_now
-        )
-        occurrences_by_trip_date: dict[
-            tuple[str, str], tuple[ScheduledOccurrence, ...]
-        ] = {}
-        occurrence_lists: dict[tuple[str, str], list[ScheduledOccurrence]] = {}
-        for occurrence in scheduled_occurrences:
-            occurrence_lists.setdefault(
-                (occurrence.trip_id, occurrence.service_date), []
-            ).append(occurrence)
-        occurrences_by_trip_date = {
-            key: tuple(values) for key, values in occurrence_lists.items()
-        }
+        realtime_by_occurrence: dict[tuple[str, str], RealtimeTrip] = {}
         occurrence_by_trip_stop: dict[
             tuple[str, str, int, str], ScheduledOccurrence
         ] = {}
-        for occurrence in scheduled_occurrences:
-            occurrence_by_trip_stop.setdefault(
-                (
-                    occurrence.trip_id,
-                    occurrence.service_date,
-                    occurrence.stop_sequence,
-                    occurrence.stop_id,
-                ),
-                occurrence,
+        realtime_stop_matchers: dict[tuple[str, str], RealtimeStopMatcher] = {}
+        # A shared occurrence table avoids repeating time conversion across
+        # multiple journeys. For one static journey, building every stop
+        # occurrence adds work that the selected origin/destination rows can
+        # calculate directly below.
+        if realtime or len(journeys) > 1:
+            scheduled_occurrences: list[ScheduledOccurrence] = []
+            for service_day in service_days:
+                active_services = active_services_by_day[service_day]
+                service_date = service_dates[service_day]
+                for trip_id in relevant_trip_ids:
+                    trip = self.trips.get(trip_id)
+                    if trip is None or trip.service_id not in active_services:
+                        continue
+                    for stop_time in self.trip_stop_times.get(trip_id, ()):
+                        try:
+                            arrival = (
+                                _service_time(
+                                    service_day, stop_time.arrival_time, self.timezone
+                                )
+                                if stop_time.arrival_time
+                                else None
+                            )
+                            departure = (
+                                _service_time(
+                                    service_day, stop_time.departure_time, self.timezone
+                                )
+                                if stop_time.departure_time
+                                else None
+                            )
+                        except ValueError:
+                            continue
+                        scheduled_occurrences.append(
+                            ScheduledOccurrence(
+                                trip_id=trip_id,
+                                service_date=service_date,
+                                stop_id=stop_time.stop_id,
+                                stop_sequence=stop_time.sequence,
+                                arrival=arrival,
+                                departure=departure,
+                            )
+                        )
+            realtime_by_occurrence = resolve_realtime_updates(
+                realtime, scheduled_occurrences, local_now
             )
-        realtime_stop_matchers = {
-            key: RealtimeStopMatcher(status, occurrences_by_trip_date[key])
-            for key, status in realtime_by_occurrence.items()
-            if key in occurrences_by_trip_date and status.stops
-        }
+            occurrence_lists: dict[tuple[str, str], list[ScheduledOccurrence]] = {}
+            for occurrence in scheduled_occurrences:
+                occurrence_lists.setdefault(
+                    (occurrence.trip_id, occurrence.service_date), []
+                ).append(occurrence)
+            occurrences_by_trip_date = {
+                key: tuple(values) for key, values in occurrence_lists.items()
+            }
+            for occurrence in scheduled_occurrences:
+                occurrence_by_trip_stop.setdefault(
+                    (
+                        occurrence.trip_id,
+                        occurrence.service_date,
+                        occurrence.stop_sequence,
+                        occurrence.stop_id,
+                    ),
+                    occurrence,
+                )
+            realtime_stop_matchers = {
+                key: RealtimeStopMatcher(status, occurrences_by_trip_date[key])
+                for key, status in realtime_by_occurrence.items()
+                if key in occurrences_by_trip_date and status.stops
+            }
         for service_day in service_days:
             active_services = active_services_by_day[service_day]
             service_date = service_dates[service_day]
