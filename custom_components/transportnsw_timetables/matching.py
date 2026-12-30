@@ -184,7 +184,7 @@ def gtfs_time_seconds(value: str) -> int | None:
     """Parse a GTFS service time into seconds after service-day midnight."""
     try:
         hours, minutes, seconds = (int(part) for part in value.split(":"))
-    except ValueError, TypeError:
+    except (ValueError, TypeError):
         return None
     if hours < 0 or minutes not in range(60) or seconds not in range(60):
         return None

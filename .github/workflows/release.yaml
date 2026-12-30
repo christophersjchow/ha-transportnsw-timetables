@@ -23,6 +23,8 @@ jobs:
       checks: read
       contents: read
     steps:
+      - name: Check out selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Wait for successful main checks
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,28 +32,23 @@ jobs:
           set -euo pipefail
           deadline=$((SECONDS + 600))
           while (( SECONDS < deadline )); do
-            checks="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100")"
-            count="$(jq '[.check_runs[] | select(.name != "Release gate")] | length' <<<"$checks")"
-            pending="$(jq '[.check_runs[] | select(.name != "Release gate") | select(.status != "completed")] | length' <<<"$checks")"
-            failed="$(jq '[.check_runs[] | select(.name != "Release gate") | select(.status == "completed" and .conclusion != "success")] | length' <<<"$checks")"
+            checks="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?filter=all&per_page=100")"
+            decision="$(python3 scripts/release_gate.py <<<"$checks")"
+            state="$(jq -r '.state' <<<"$decision")"
 
-            if (( count == 0 )); then
-              echo "No CI checks were found for ${GITHUB_SHA}." >&2
+            if [[ "$state" == "failed" ]]; then
+              echo "A required check failed for ${GITHUB_SHA}: $(jq -c '.failed' <<<"$decision")" >&2
               exit 1
             fi
-            if (( failed > 0 )); then
-              echo "${failed} CI check(s) did not succeed for ${GITHUB_SHA}." >&2
-              exit 1
-            fi
-            if (( pending == 0 )); then
-              echo "All ${count} CI checks succeeded for ${GITHUB_SHA}."
+            if [[ "$state" == "ready" ]]; then
+              echo "Python checks, Home Assistant hassfest, and HACS validation succeeded for ${GITHUB_SHA}."
               exit 0
             fi
 
-            echo "${pending} CI check(s) are still running; waiting..."
+            echo "Waiting for required checks on ${GITHUB_SHA}; missing=$(jq -c '.missing' <<<"$decision"), pending=$(jq -c '.pending' <<<"$decision")."
             sleep 15
           done
-          echo "CI checks did not finish before the release gate timed out." >&2
+          echo "The required checks did not all succeed before the release gate timed out." >&2
           exit 1
 
   release:

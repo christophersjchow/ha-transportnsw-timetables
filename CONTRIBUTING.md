@@ -10,7 +10,9 @@ Thanks for helping improve Transport NSW Timetables. Bug fixes, new feed support
 
 ## Development setup
 
-Use Python 3.14 and a virtual environment:
+The integration supports Python 3.13 and later, matching the Home Assistant 2025.3 minimum. CI runs the full test and coverage suite on Python 3.14, then runs config-flow and subentry-setup smoke tests on Python 3.13 with `pytest-homeassistant==2025.3.0`.
+
+Use Python 3.14 for the full development suite:
 
 ```sh
 python -m venv .venv
@@ -41,6 +43,16 @@ remove each exception when its function is refactored. Do not add module-wide
 complexity ignores or use an exception for new code.
 
 The tests use synthetic GTFS archives and protobuf messages. They do not need a TfNSW API key or network access. The test harness has its own [setup guide](test-harness/README.md).
+
+To verify the minimum supported runtime locally, create a Python 3.13 environment and install `requirements_test_min_ha.txt`, then run:
+
+```sh
+python -m pytest -q \
+  tests/test_config_flow.py::test_flow_compiles_search_once_and_checks_routes_in_executor \
+  tests/test_integration.py::test_setup_entry_creates_direct_journey_sensor
+```
+
+This smoke check imports the integration, executes a config flow, and sets up a real Home Assistant config entry with a journey subentry and sensor using synthetic data. It makes no provider requests.
 
 ## Implementation guidance
 

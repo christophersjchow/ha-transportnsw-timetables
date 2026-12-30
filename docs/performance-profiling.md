@@ -250,6 +250,45 @@ events. That cost did not justify adding a guard in this change. A bounded
 executor queue was also left unchanged: the three-feed 10,000-trip stress case
 is an upper bound with every synthetic trip retained, and does not establish
 that the real feeds need queued parsing.
+## Current local snapshot
+
+The 30 December 2026 run used Python 3.14.10 on arm64 macOS. The static profile
+uses three timing samples per median; the lifecycle figures are one diagnostic
+run. These numbers describe only the synthetic fixtures and are not CI timing
+thresholds.
+
+| Trips per route | Parse median | Query median | Peak traced memory | Event-loop max delay |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 1.623 ms | 1.701 ms | 245,587 bytes | 0.147 ms |
+| 500 | 7.341 ms | 7.765 ms | 952,712 bytes | 2.520 ms |
+| 1,000 | 14.549 ms | 15.558 ms | 1,842,900 bytes | 8.782 ms |
+
+The four-journey fixture returned 120 departures in 21.953 ms across three
+synthetic route types; the block-continuation query took 0.354 ms. The lifecycle
+fixture's cold setup took about 27 ms and made three schedule, three trip-update,
+three vehicle-position and two board requests. A fresh-cache restart made no
+schedule requests and kept the same optional request counts. Stale-cache setup
+requested three schedules again. Reload made no schedule requests. These counts
+came from the scripted client; no provider traffic occurred.
+
+The same run measured about 16.2 ms for a fresh-cache restart (eight live-only
+requests), 9.8 ms for steady state (six live-only requests), 17.4 ms for adding
+a journey (eight live-only requests), 17.2 ms for stale-cache restart (11
+requests), 12.8 ms for the 24-hour refresh (nine requests: three each for
+schedule, trip updates and vehicle positions), and 17.7 ms for reload (eight
+live-only requests). Steady state and daily refresh skipped board requests
+because the board cache was fresh; adding a journey, stale-cache restart and
+reload refreshed the two train/metro boards.
+
+Failure handling preserves scheduled service: a valid saved timetable survives
+a failed refresh and restart, while realtime, vehicle-position and board
+endpoint failures leave scheduled departures available. A cold setup with no
+usable timetable follows Home Assistant's setup retry path. The corresponding
+offline checks are `test_failed_refresh_and_restart_keep_the_last_valid_timetable`,
+`test_trip_update_access_failure_keeps_scheduled_departures`,
+`test_vehicle_position_failure_does_not_hide_departures`,
+`test_departure_board_access_failure_does_not_hide_departures` and
+`test_all_cold_feed_failures_preserve_home_assistant_setup_retry`.
 
 The existing integration-wide coverage baseline is 89% across every runtime
 module. CI keeps the parser/client group at 95% or higher and separately checks

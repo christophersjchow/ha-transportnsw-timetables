@@ -1,0 +1,36 @@
+{
+  "check_runs": [
+    {
+      "id": 401,
+      "name": "Python checks",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-30T10:00:00Z",
+      "started_at": "2026-12-30T10:00:05Z"
+    },
+    {
+      "id": 402,
+      "name": "Home Assistant hassfest",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-30T10:00:00Z",
+      "started_at": "2026-12-30T10:00:06Z"
+    },
+    {
+      "id": 403,
+      "name": "HACS validation",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-30T10:00:00Z",
+      "started_at": "2026-12-30T10:00:07Z"
+    },
+    {
+      "id": 404,
+      "name": "Optional documentation preview",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-30T10:00:00Z",
+      "started_at": "2026-12-30T10:00:08Z"
+    }
+  ]
+}
